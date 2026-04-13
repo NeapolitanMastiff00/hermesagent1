@@ -4166,7 +4166,7 @@ _PLATFORMS = [
         "token_var": "NEXTCLOUD_TALK_BOT_SECRET",
         "setup_instructions": [
             "On your Nextcloud server, run:",
-            "  sudo -u www-data php occ talk:bot:install \"Hermes\" <secret> http://<lxc-ip>:8765/talk/webhook \"Hermes AI Agent\" --feature=webhook --feature=response",
+            "  sudo -u www-data php occ talk:bot:install \"Hermes\" <secret> http://<hermes-host>:8765/talk/webhook \"Hermes AI Agent\" --feature=webhook --feature=response",
             "Then attach the bot to each conversation:",
             "  sudo -u www-data php occ talk:bot:setup <bot-id> <conv-token>",
             "See scripts/register_talk_bot.sh for a helper that generates the secret.",
