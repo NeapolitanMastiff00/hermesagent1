@@ -23,6 +23,7 @@ except ModuleNotFoundError:
     # means UTF-8 stdio setup is skipped on Windows; POSIX is unaffected.
     pass
 
+import hashlib
 import logging
 import os
 import shutil
@@ -3305,6 +3306,11 @@ class HermesCLI:
         self._resize_recovery_lock = threading.Lock()
         self._resize_recovery_timer = None
         self._resize_recovery_pending = False
+        self._account_limit_status_enabled = True
+        self._account_limit_status_cache = None
+        self._account_limit_status_refreshing = False
+        self._account_limit_status_lock = threading.Lock()
+        self._account_limit_status_ttl = 300.0
 
         # Background task tracking: {task_id: threading.Thread}
         self._background_tasks: Dict[str, threading.Thread] = {}
@@ -3467,6 +3473,188 @@ class HermesCLI:
         safe_percent = max(0, min(100, percent_used or 0))
         filled = round((safe_percent / 100) * width)
         return f"[{('█' * filled) + ('░' * max(0, width - filled))}]"
+
+    @staticmethod
+    def _account_limit_provider_label(provider: Optional[str]) -> str:
+        normalized = str(provider or "").strip().lower()
+        labels = {
+            "openai-codex": "Codex",
+            "anthropic": "Claude",
+            "openrouter": "OpenRouter",
+        }
+        if normalized in labels:
+            return labels[normalized]
+        if not normalized:
+            return "Account"
+        return normalized.replace("_", "-").replace("-", " ").title().replace(" ", "")
+
+    @staticmethod
+    def _account_limit_window_label(label: str) -> str:
+        normalized = str(label or "").strip().lower()
+        if normalized in {"session", "current session", "five hour", "five_hour"}:
+            return "session"
+        if normalized in {"weekly", "current week", "seven day", "seven_day"}:
+            return "weekly"
+        if "opus" in normalized:
+            return "opus"
+        if "sonnet" in normalized:
+            return "sonnet"
+        if "quota" in normalized:
+            return "quota"
+        cleaned = re.sub(r"[^A-Za-z0-9]+", "-", normalized).strip("-")
+        return cleaned[:12] if cleaned else "limit"
+
+    @staticmethod
+    def _format_account_limit_reset(reset_at) -> Optional[str]:
+        if not reset_at:
+            return None
+        try:
+            now = datetime.now(reset_at.tzinfo) if getattr(reset_at, "tzinfo", None) else datetime.now()
+            seconds = int((reset_at - now).total_seconds())
+        except Exception:
+            return None
+        if seconds <= 0:
+            return "now"
+        minutes = max(1, seconds // 60)
+        if minutes >= 24 * 60:
+            return f"{minutes // (24 * 60)}d"
+        if minutes >= 60:
+            return f"{minutes // 60}h"
+        return f"{minutes}m"
+
+    @classmethod
+    def _format_account_limit_status(cls, snapshot) -> Optional[Dict[str, str]]:
+        if not snapshot or not getattr(snapshot, "windows", None):
+            return None
+
+        parts: list[str] = []
+        lowest_remaining: Optional[int] = None
+        for index, window in enumerate(list(snapshot.windows)[:3]):
+            used_percent = getattr(window, "used_percent", None)
+            if used_percent is None:
+                continue
+            try:
+                remaining = max(0, min(100, round(100 - float(used_percent))))
+            except Exception:
+                continue
+            lowest_remaining = remaining if lowest_remaining is None else min(lowest_remaining, remaining)
+            reset_label = cls._format_account_limit_reset(getattr(window, "reset_at", None))
+            if index == 0 and reset_label:
+                label = reset_label
+            else:
+                label = cls._account_limit_window_label(getattr(window, "label", ""))
+            parts.append(f"{label} {remaining}%" if label else f"{remaining}%")
+
+        if not parts:
+            return None
+
+        if lowest_remaining is not None and lowest_remaining <= 10:
+            level = "critical"
+        elif lowest_remaining is not None and lowest_remaining <= 25:
+            level = "warn"
+        else:
+            level = "ok"
+        provider_label = cls._account_limit_provider_label(getattr(snapshot, "provider", None))
+        return {"text": f"{provider_label} {' • '.join(parts)}", "level": level}
+
+    @staticmethod
+    def _status_bar_account_limit_style(level: Optional[str]) -> str:
+        if level == "critical":
+            return "class:status-bar-critical"
+        if level == "warn":
+            return "class:status-bar-warn"
+        return "class:status-bar-dim"
+
+    def _ensure_account_limit_status_state(self) -> None:
+        if not hasattr(self, "_account_limit_status_lock"):
+            self._account_limit_status_lock = threading.Lock()
+        if not hasattr(self, "_account_limit_status_cache"):
+            self._account_limit_status_cache = None
+        if not hasattr(self, "_account_limit_status_refreshing"):
+            self._account_limit_status_refreshing = False
+        if not hasattr(self, "_account_limit_status_ttl"):
+            self._account_limit_status_ttl = 300.0
+
+    def _account_limit_status_cache_key(self, agent) -> Optional[tuple[str, str, str]]:
+        provider = str(getattr(agent, "provider", None) or getattr(self, "provider", None) or "").strip().lower()
+        if provider in {"", "auto", "custom"}:
+            return None
+        base_url = str(getattr(agent, "base_url", None) or getattr(self, "base_url", None) or "").strip()
+        api_key = str(getattr(agent, "api_key", None) or getattr(self, "api_key", None) or "")
+        api_fingerprint = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:12] if api_key else ""
+        return (provider, base_url, api_fingerprint)
+
+    def _get_cached_account_limit_status(self, key: tuple[str, str, str], now: Optional[float] = None):
+        self._ensure_account_limit_status_state()
+        now = time.monotonic() if now is None else now
+        cache = getattr(self, "_account_limit_status_cache", None)
+        if not isinstance(cache, dict):
+            return None
+        if cache.get("key") != key:
+            return None
+        if float(cache.get("expires_at") or 0.0) <= now:
+            return None
+        text = str(cache.get("text") or "").strip()
+        if not text:
+            return None
+        return cache
+
+    def _refresh_account_limit_status(self, agent, key: tuple[str, str, str]) -> None:
+        self._ensure_account_limit_status_state()
+        provider, base_url, _api_fingerprint = key
+        api_key = getattr(agent, "api_key", None) or getattr(self, "api_key", None)
+        try:
+            snapshot = fetch_account_usage(provider, base_url=base_url, api_key=api_key or None)
+            formatted = self._format_account_limit_status(snapshot)
+        except Exception:
+            formatted = None
+
+        ttl = float(getattr(self, "_account_limit_status_ttl", 300.0) or 300.0)
+        retry_ttl = min(ttl, 60.0)
+        cache = {
+            "key": key,
+            "expires_at": time.monotonic() + (ttl if formatted else retry_ttl),
+            "text": (formatted or {}).get("text", ""),
+            "level": (formatted or {}).get("level", "ok"),
+        }
+        with self._account_limit_status_lock:
+            self._account_limit_status_cache = cache
+            self._account_limit_status_refreshing = False
+        self._invalidate()
+
+    def _get_account_limit_status_for_status_bar(self, agent):
+        if not agent:
+            return None
+        key = self._account_limit_status_cache_key(agent)
+        if not key:
+            return None
+        cached = self._get_cached_account_limit_status(key)
+        if cached:
+            return cached
+        now = time.monotonic()
+        raw_cache = getattr(self, "_account_limit_status_cache", None)
+        if (
+            isinstance(raw_cache, dict)
+            and raw_cache.get("key") == key
+            and float(raw_cache.get("expires_at") or 0.0) > now
+        ):
+            return None
+        stale = raw_cache if isinstance(raw_cache, dict) and raw_cache.get("key") == key else None
+        if not getattr(self, "_account_limit_status_enabled", False):
+            return None
+
+        self._ensure_account_limit_status_state()
+        with self._account_limit_status_lock:
+            if self._account_limit_status_refreshing:
+                return stale if stale and str(stale.get("text") or "").strip() else None
+            self._account_limit_status_refreshing = True
+        thread = threading.Thread(
+            target=self._refresh_account_limit_status,
+            args=(agent, key),
+            daemon=True,
+        )
+        thread.start()
+        return stale if stale and str(stale.get("text") or "").strip() else None
 
     @staticmethod
     def _format_prompt_elapsed(prompt_start_time: Optional[float], prompt_duration: float, live: bool = False) -> str:
@@ -3781,6 +3969,7 @@ class HermesCLI:
         """Return a compact one-line session status string for the TUI footer."""
         try:
             snapshot = self._get_status_bar_snapshot()
+            agent = getattr(self, "agent", None)
             if width is None:
                 width = self._get_tui_terminal_width()
             percent = snapshot["context_percent"]
@@ -3832,6 +4021,9 @@ class HermesCLI:
                 parts.append(prompt_elapsed)
             if yolo_active:
                 parts.append("⚠ YOLO")
+            account_limit_status = self._get_account_limit_status_for_status_bar(agent)
+            if account_limit_status and account_limit_status.get("text"):
+                parts.append(str(account_limit_status["text"]))
             return self._trim_status_bar_text(" │ ".join(parts), width)
         except Exception:
             return f"⚕ {self.model if getattr(self, 'model', None) else 'Hermes'}"
@@ -3841,6 +4033,7 @@ class HermesCLI:
             return []
         try:
             snapshot = self._get_status_bar_snapshot()
+            agent = getattr(self, "agent", None)
             # Use prompt_toolkit's own terminal width when running inside the
             # TUI — shutil.get_terminal_size() can return stale or fallback
             # values (especially on SSH) that differ from what prompt_toolkit
@@ -3934,6 +4127,13 @@ class HermesCLI:
                     if yolo_active:
                         frags.append(("class:status-bar-dim", " │ "))
                         frags.append(("class:status-bar-yolo", "⚠ YOLO"))
+                    account_limit_status = self._get_account_limit_status_for_status_bar(agent)
+                    if account_limit_status and account_limit_status.get("text"):
+                        frags.append(("class:status-bar-dim", " │ "))
+                        frags.append((
+                            self._status_bar_account_limit_style(account_limit_status.get("level")),
+                            str(account_limit_status["text"]),
+                        ))
                     frags.append(("class:status-bar", " "))
 
             total_width = sum(self._status_bar_display_width(text) for _, text in frags)
