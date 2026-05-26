@@ -676,6 +676,11 @@ DEFAULT_CONFIG = {
     "fallback_providers": [],
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
+    "attach_light": {
+        # Optional directories scanned by the LLM-free attach pre-router for
+        # messages like "너는 DASHBOARD 세션이야" / "DASHBOARD 붙어".
+        "project_roots": [],
+    },
     "agent": {
         "max_turns": 90,
         # Inactivity timeout for gateway agent execution (seconds).
