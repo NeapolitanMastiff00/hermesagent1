@@ -1198,7 +1198,7 @@ _MEDIA_EXT_ALTERNATION = "|".join(
 # Path anchors: ``~/`` (Unix home-relative), ``/`` (Unix absolute),
 # ``X:\\`` or ``X:/`` (Windows drive-letter absolute — #34632).
 MEDIA_TAG_CLEANUP_RE = re.compile(
-    r'''[`"']?MEDIA:\s*'''
+    r'''[`"']?(?:MEDIA|FILE):\s*'''
     r'''(?P<path>`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|'''
     r'''(?:~/|/|[A-Za-z]:[/\\])\S+(?:[^\S\n]+\S+)*?\.(?:''' + _MEDIA_EXT_ALTERNATION + r'''))'''
     r'''(?=[\s`"',;:)\]}]|$)[`"']?''',
@@ -2620,6 +2620,11 @@ class BasePlatformAdapter(ABC):
         # and quoted/backticked paths for LLM-formatted outputs. The extension
         # set is the shared MEDIA_DELIVERY_EXTS source of truth (built once into
         # MEDIA_TAG_CLEANUP_RE) so it can never drift from extract_local_files.
+        # Accept ``FILE:`` as an alias for ``MEDIA:`` — large reasoning models
+        # (Claude Opus 4.x notably) routinely hallucinate ``FILE:`` instead of
+        # the documented ``MEDIA:`` marker even when the system prompt is
+        # explicit. The shared regex (MEDIA_TAG_CLEANUP_RE) treats them
+        # interchangeably so user-facing delivery does not silently degrade.
         media_pattern = MEDIA_TAG_CLEANUP_RE
         for match in media_pattern.finditer(content):
             path = match.group("path").strip()
@@ -3789,11 +3794,11 @@ class BasePlatformAdapter(ABC):
                 # Strip any remaining internal directives from message body (fixes #1561)
                 text_content = text_content.replace("[[audio_as_voice]]", "").strip()
                 text_content = text_content.replace("[[as_document]]", "").strip()
-                # Strip only MEDIA: tags whose path has a deliverable extension
-                # (shared MEDIA_TAG_CLEANUP_RE). A MEDIA: tag with an unknown
-                # extension is intentionally left in the body so extract_local_files
-                # below can still pick up the bare path — otherwise the file would
-                # be silently dropped (issue #34517).
+                # Strip only MEDIA:/FILE: tags whose path has a deliverable
+                # extension (shared MEDIA_TAG_CLEANUP_RE accepts both prefixes).
+                # A tag with an unknown extension is intentionally left in the
+                # body so extract_local_files below can still pick up the bare
+                # path — otherwise the file would be silently dropped (#34517).
                 text_content = MEDIA_TAG_CLEANUP_RE.sub("", text_content).strip()
                 if images:
                     logger.info("[%s] extract_images found %d image(s) in response (%d chars)", self.name, len(images), len(response))
