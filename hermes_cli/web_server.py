@@ -4573,6 +4573,8 @@ async def serve_plugin_asset(plugin_name: str, file_path: str):
         raise HTTPException(status_code=403, detail="Path traversal blocked")
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
+    if target.suffix.lower() in {".py", ".pyc", ".pyo"}:
+        raise HTTPException(status_code=404, detail="File not found")
 
     # Browser-asset suffix allowlist. Everything outside this set is
     # rejected with 404 so we don't leak ``.py`` backend sources, README
