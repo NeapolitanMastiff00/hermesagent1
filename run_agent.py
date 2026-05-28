@@ -1679,6 +1679,20 @@ class AIAgent:
         return False
 
     @staticmethod
+    def _is_usage_limit_reached_error(error: Exception) -> bool:
+        """Return True for provider account usage-limit 429 payloads.
+
+        These are not transient rate limits. The provider is explicitly
+        reporting a reset window, so retrying immediately only burns attempts
+        and delays the useful user-facing explanation.
+        """
+        body = getattr(error, "body", None)
+        if not isinstance(body, dict):
+            return False
+        err_obj = body.get("error")
+        return isinstance(err_obj, dict) and err_obj.get("type") == "usage_limit_reached"
+
+    @staticmethod
     def _summarize_api_error(error: Exception) -> str:
         """Extract a human-readable one-liner from an API error.
 
@@ -1725,15 +1739,9 @@ class AIAgent:
                         seconds = int(resets_in)
                         hours, rem = divmod(seconds, 3600)
                         minutes, _ = divmod(rem, 60)
-                        if hours and minutes:
-                            human = f"{hours}h {minutes}m"
-                        elif hours:
-                            human = f"{hours}h"
-                        elif minutes:
-                            human = f"{minutes}m"
-                        else:
-                            human = f"{seconds}s"
-                        details.append(f"resets_in_seconds={seconds} (~{human})")
+                        details.append(
+                            f"resets_in_seconds={seconds}; reset_hhmm={hours:02d}:{minutes:02d}"
+                        )
                     resets_at = err_obj.get("resets_at")
                     if resets_at:
                         details.append(f"resets_at={resets_at}")
