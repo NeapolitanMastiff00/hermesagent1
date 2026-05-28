@@ -1713,11 +1713,35 @@ class AIAgent:
         # JSON body errors from OpenAI/Anthropic SDKs
         body = getattr(error, "body", None)
         if isinstance(body, dict):
-            msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
+            err_obj = body.get("error", {}) if isinstance(body.get("error"), dict) else {}
+            msg = err_obj.get("message") if err_obj else body.get("message")
             if msg:
                 status_code = getattr(error, "status_code", None)
                 prefix = f"HTTP {status_code}: " if status_code else ""
-                return f"{prefix}{msg[:300]}"
+                details = []
+                if err_obj.get("type") == "usage_limit_reached":
+                    resets_in = err_obj.get("resets_in_seconds")
+                    if isinstance(resets_in, (int, float)) and resets_in > 0:
+                        seconds = int(resets_in)
+                        hours, rem = divmod(seconds, 3600)
+                        minutes, _ = divmod(rem, 60)
+                        if hours and minutes:
+                            human = f"{hours}h {minutes}m"
+                        elif hours:
+                            human = f"{hours}h"
+                        elif minutes:
+                            human = f"{minutes}m"
+                        else:
+                            human = f"{seconds}s"
+                        details.append(f"resets_in_seconds={seconds} (~{human})")
+                    resets_at = err_obj.get("resets_at")
+                    if resets_at:
+                        details.append(f"resets_at={resets_at}")
+                    plan_type = err_obj.get("plan_type")
+                    if plan_type:
+                        details.append(f"plan={plan_type}")
+                suffix = f" ({'; '.join(details)})" if details else ""
+                return f"{prefix}{msg[:300]}{suffix}"
 
         # Fallback: truncate the raw string but give more room than 200 chars
         status_code = getattr(error, "status_code", None)

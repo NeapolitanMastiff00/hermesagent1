@@ -73,6 +73,31 @@ def agent():
         return a
 
 
+
+
+def test_summarize_api_error_includes_usage_limit_reset_seconds(agent):
+    error = SimpleNamespace(
+        status_code=429,
+        body={
+            "error": {
+                "type": "usage_limit_reached",
+                "message": "The usage limit has been reached",
+                "plan_type": "plus",
+                "resets_at": 1779987634,
+                "resets_in_seconds": 8464,
+            }
+        },
+    )
+
+    summary = agent._summarize_api_error(error)
+
+    assert "HTTP 429" in summary
+    assert "usage limit" in summary.lower()
+    assert "8464" in summary
+    assert "2h 21m" in summary
+    assert "resets_at=1779987634" in summary
+
+
 @pytest.fixture()
 def agent_with_memory_tool():
     """Agent whose valid_tool_names includes 'memory'."""
