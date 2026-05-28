@@ -1278,13 +1278,17 @@ DEFAULT_CONFIG = {
     
     "stt": {
         "enabled": True,
-        "provider": "local",  # "local" (free, faster-whisper) | "groq" | "openai" (Whisper API) | "mistral" (Voxtral Transcribe)
+        "provider": "local",  # "local" (free, faster-whisper) | "local_command" | "groq" | "openai" | "xai" | "mistral"
         "local": {
             "model": "base",  # tiny, base, small, medium, large-v3
             "language": "",  # auto-detect by default; set to "en", "es", "fr", etc. to force
         },
         "openai": {
             "model": "whisper-1",  # whisper-1, gpt-4o-mini-transcribe, gpt-4o-transcribe
+            "language": "",        # optional ISO language hint, e.g. "en", "fr"
+            "prompt": "",          # optional short transcription hint
+            "prompt_file": "",     # optional UTF-8 file with a reusable transcription prompt
+            "hotwords": "",        # optional OpenAI-compatible endpoint hint
         },
         "mistral": {
             "model": "voxtral-mini-latest",  # voxtral-mini-latest, voxtral-mini-2602
