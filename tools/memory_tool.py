@@ -32,7 +32,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from hermes_constants import get_hermes_home
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Set
 
 from utils import atomic_replace
 
@@ -154,9 +154,27 @@ class MemoryStore:
         self.memory_entries = self._read_file(mem_dir / "MEMORY.md")
         self.user_entries = self._read_file(mem_dir / "USER.md")
 
-        # Deduplicate entries (preserves order, keeps first occurrence)
-        self.memory_entries = list(dict.fromkeys(self.memory_entries))
-        self.user_entries = list(dict.fromkeys(self.user_entries))
+        # Remove duplicates — normalized by stripped content, keeping first occurrence.
+        # This prevents the system-prompt banner from visually duplicating a memory line
+        # if the file on disk somehow accumulated identical entries (e.g. due to a race
+        # in concurrent memory writes, or mid-session flush-without-reload).
+        # _read_file already strips entries and drops blanks, so plain
+        # identity-based dedup is sufficient here.
+        _seen: Set[str] = set()
+        _deduped_mem: List[str] = []
+        for e in self.memory_entries:
+            if e not in _seen:
+                _seen.add(e)
+                _deduped_mem.append(e)
+        self.memory_entries = _deduped_mem
+
+        _seen_user: Set[str] = set()
+        _deduped_user: List[str] = []
+        for e in self.user_entries:
+            if e not in _seen_user:
+                _seen_user.add(e)
+                _deduped_user.append(e)
+        self.user_entries = _deduped_user
 
         # Sanitize entries for the system-prompt snapshot only.  Live state
         # (memory_entries / user_entries) keeps the raw text so the user
