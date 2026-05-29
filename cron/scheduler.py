@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -616,18 +617,26 @@ def _send_media_via_adapter(
 
 
 _EDITABLE_MARKER = "[HERMES_EDITABLE]"
+_EDITABLE_MARKER_PREFIX = "[HERMES_EDITABLE"
 
 
 def _parse_editable_delivery(content: str) -> tuple[bool, str]:
-    """Return (editable, cleaned_content) for cron output.
+    """Return (editable, cleaned_content) for cron output."""
+    editable, payload, _options = _parse_editable_delivery_with_options(content)
+    return editable, payload
+
+
+def _parse_editable_delivery_with_options(content: str) -> tuple[bool, str, dict[str, str]]:
+    """Return (editable, cleaned_content, options) for cron output.
 
     Cron/no-agent output may reach delivery either as raw script stdout or as a
     saved-output Markdown body with a cron header before the script stdout. Treat
-    ``[HERMES_EDITABLE]`` as control metadata in both positions, but only accept
-    an interior marker when it follows a cron-style ``---`` separator.
+    ``[HERMES_EDITABLE]`` and ``[HERMES_EDITABLE key=value]`` as control metadata
+    in both positions, but only accept an interior marker when it follows a
+    cron-style ``---`` separator.
     """
     if not isinstance(content, str):
-        return False, content
+        return False, content, {}
 
     def strip_leading_newline(value: str) -> str:
         if value.startswith("\r\n"):
@@ -636,19 +645,43 @@ def _parse_editable_delivery(content: str) -> tuple[bool, str]:
             return value[1:]
         return value
 
-    stripped = content.lstrip()
-    if stripped.startswith(_EDITABLE_MARKER):
-        return True, strip_leading_newline(stripped[len(_EDITABLE_MARKER):])
+    def consume_marker(value: str) -> tuple[dict[str, str], str] | None:
+        if value.startswith(_EDITABLE_MARKER):
+            return {}, value[len(_EDITABLE_MARKER):]
+        if not value.startswith(_EDITABLE_MARKER_PREFIX):
+            return None
+        close = value.find("]")
+        if close == -1:
+            return None
+        raw_options = value[len(_EDITABLE_MARKER_PREFIX):close].strip()
+        options: dict[str, str] = {}
+        if raw_options:
+            for token in shlex.split(raw_options):
+                if "=" in token:
+                    key, option_value = token.split("=", 1)
+                    if key:
+                        options[key] = option_value
+        return options, value[close + 1:]
 
-    marker_index = content.find(_EDITABLE_MARKER)
+    stripped = content.lstrip()
+    consumed = consume_marker(stripped)
+    if consumed is not None:
+        options, rest = consumed
+        return True, strip_leading_newline(rest), options
+
+    marker_index = content.find(_EDITABLE_MARKER_PREFIX)
     if marker_index == -1:
-        return False, content
+        return False, content, {}
 
     before = content[:marker_index]
     if "\n---\n" not in before and "\r\n---\r\n" not in before:
-        return False, content
+        return False, content, {}
 
-    return True, strip_leading_newline(content[marker_index + len(_EDITABLE_MARKER):])
+    consumed = consume_marker(content[marker_index:])
+    if consumed is None:
+        return False, content, {}
+    options, rest = consumed
+    return True, strip_leading_newline(rest), options
 
 
 def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Optional[str]:
@@ -683,7 +716,7 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
     except Exception:
         pass
 
-    editable_delivery, content = _parse_editable_delivery(content)
+    editable_delivery, content, editable_options = _parse_editable_delivery_with_options(content)
 
     if wrap_response and not editable_delivery:
         task_name = job.get("name", job["id"])
@@ -766,6 +799,9 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
 
                         owner_kind = "cron_job"
                         owner_id = str(job.get("id", "unknown"))
+                        phase_key = (editable_options or {}).get("phase")
+                        if phase_key:
+                            owner_id = f"{owner_id}::phase::{phase_key}"
                         state_row = editable_state.get(owner_kind, owner_id, platform_name, str(chat_id), str(thread_id) if thread_id else None)
                         if state_row and state_row.get("state") in {"failed", "fallback"}:
                             logger.info("Job '%s': editable state is %s; using append-only fallback", job["id"], state_row.get("state"))
