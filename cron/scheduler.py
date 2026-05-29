@@ -1213,7 +1213,26 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
     elif isinstance(skills, str):
         skills = [skills]
 
-    skill_names = [str(name).strip() for name in skills if str(name).strip()]
+    # Profile-level cron defaults let scheduled agents inherit durable runtime
+    # lessons without enabling full memory injection. Cron deliberately runs
+    # with skip_memory=True (see AIAgent construction below), so operators need
+    # a safe, explicit way to attach reusable context to every agent-backed job.
+    try:
+        cron_cfg = (load_config() or {}).get("cron", {})
+    except Exception:
+        cron_cfg = {}
+    default_skills = cron_cfg.get("default_skills") or []
+    if isinstance(default_skills, str):
+        default_skills = [default_skills]
+
+    skill_names = []
+    seen_skill_names = set()
+    for raw_name in list(default_skills) + list(skills):
+        name = str(raw_name).strip()
+        if not name or name in seen_skill_names:
+            continue
+        skill_names.append(name)
+        seen_skill_names.add(name)
     if not skill_names:
         return _scan_assembled_cron_prompt(prompt, job, has_skills=False)
 

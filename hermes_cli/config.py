@@ -1681,6 +1681,11 @@ DEFAULT_CONFIG = {
     },
 
     "cron": {
+        # Skills prepended to every agent-backed cron job. Use this for safe,
+        # durable scheduled-agent context without enabling full memory injection
+        # (cron agents run with skip_memory=True by design). Per-job skills are
+        # appended after these defaults; duplicates are ignored.
+        "default_skills": [],
         # Wrap delivered cron responses with a header (task name) and footer
         # ("The agent cannot see this message").  Set to false for clean output.
         "wrap_response": True,

@@ -147,6 +147,50 @@ class TestBuildJobPromptScansSkillContent:
         assert prompt is not None
         assert "Authorization: token $GITHUB_TOKEN" in prompt
 
+
+    def test_default_cron_skills_are_prepended_to_job_skills(self, cron_env, monkeypatch):
+        hermes_home, scheduler = cron_env
+        _plant_skill(hermes_home, "cron-runtime", "Use the safe cron runtime environment.")
+        _plant_skill(hermes_home, "job-specific", "Review the requested project slice.")
+        monkeypatch.setattr(
+            scheduler,
+            "load_config",
+            lambda: {"cron": {"default_skills": ["cron-runtime"]}},
+        )
+
+        job = {
+            "id": "job-default-skill",
+            "name": "review",
+            "prompt": "run the review",
+            "skills": ["job-specific"],
+        }
+
+        prompt = scheduler._build_job_prompt(job)
+        assert prompt is not None
+        assert prompt.index('"cron-runtime" skill') < prompt.index('"job-specific" skill')
+        assert "Use the safe cron runtime environment." in prompt
+        assert "Review the requested project slice." in prompt
+
+    def test_default_cron_skills_are_not_duplicated(self, cron_env, monkeypatch):
+        hermes_home, scheduler = cron_env
+        _plant_skill(hermes_home, "cron-runtime", "Use the safe cron runtime environment.")
+        monkeypatch.setattr(
+            scheduler,
+            "load_config",
+            lambda: {"cron": {"default_skills": ["cron-runtime"]}},
+        )
+
+        job = {
+            "id": "job-default-skill-dedup",
+            "name": "review",
+            "prompt": "run the review",
+            "skills": ["cron-runtime"],
+        }
+
+        prompt = scheduler._build_job_prompt(job)
+        assert prompt is not None
+        assert prompt.count('"cron-runtime" skill') == 1
+
     def test_skill_with_injection_payload_raises(self, cron_env):
         """The core attack: planted skill carries an injection payload.
 
