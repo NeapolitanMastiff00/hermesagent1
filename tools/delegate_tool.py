@@ -985,8 +985,10 @@ def _build_child_agent(
     effective_model_for_cb = model or getattr(parent_agent, "model", None)
 
     # Build progress callback to relay tool calls to parent display.
-    # Identity kwargs thread the subagent_id through every emitted event so the
-    # TUI can reconstruct the spawn tree and route per-branch controls.
+    # NOTE: `subagent_id` here is the TUI spawn-tree identity used to route
+    # per-branch controls in the CLI display.  It is distinct from the
+    # `agent_id` kwarg used in invoke_hook() calls (PR #25660 multi-agent
+    # routing).  Both are threaded through events but serve different consumers.
     child_progress_cb = _build_child_progress_callback(
         task_index,
         goal,
@@ -2248,6 +2250,14 @@ def delegate_task(
         from hermes_cli.plugins import invoke_hook as _invoke_hook
     except Exception:
         _invoke_hook = None
+    _agent_id = None
+    try:
+        from agent.profile import get_active_profile
+        _p = get_active_profile()
+        if _p:
+            _agent_id = _p.id
+    except Exception:
+        pass
     # Aggregate child spend here so the parent's footer/UI reflect the true
     # cost of a subagent-heavy turn.  Port of Kilo-Org/kilocode#9448.  Each
     # child's cost was captured in _run_single_child before its AIAgent was
@@ -2272,6 +2282,7 @@ def delegate_task(
                 child_summary=entry.get("summary"),
                 child_status=entry.get("status"),
                 duration_ms=int((entry.get("duration_seconds") or 0) * 1000),
+                agent_id=_agent_id,
             )
         except Exception:
             logger.debug("subagent_stop hook invocation failed", exc_info=True)
