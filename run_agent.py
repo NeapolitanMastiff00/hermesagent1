@@ -1689,8 +1689,9 @@ class AIAgent:
         body = getattr(error, "body", None)
         if not isinstance(body, dict):
             return False
-        err_obj = body.get("error")
-        return isinstance(err_obj, dict) and err_obj.get("type") == "usage_limit_reached"
+        nested_error = body.get("error")
+        err_obj = nested_error if isinstance(nested_error, dict) else body
+        return err_obj.get("type") == "usage_limit_reached"
 
     @staticmethod
     def _summarize_api_error(error: Exception) -> str:
@@ -1727,8 +1728,9 @@ class AIAgent:
         # JSON body errors from OpenAI/Anthropic SDKs
         body = getattr(error, "body", None)
         if isinstance(body, dict):
-            err_obj = body.get("error", {}) if isinstance(body.get("error"), dict) else {}
-            msg = err_obj.get("message") if err_obj else body.get("message")
+            nested_error = body.get("error")
+            err_obj = nested_error if isinstance(nested_error, dict) else body
+            msg = err_obj.get("message") if isinstance(err_obj, dict) else body.get("message")
             if msg:
                 status_code = getattr(error, "status_code", None)
                 prefix = f"HTTP {status_code}: " if status_code else ""

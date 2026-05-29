@@ -99,6 +99,27 @@ def test_summarize_api_error_includes_usage_limit_reset_seconds(agent):
     assert "resets_at=1779987634" in summary
 
 
+def test_summarize_api_error_includes_usage_limit_reset_seconds_from_flat_body(agent):
+    error = SimpleNamespace(
+        status_code=429,
+        body={
+            "type": "usage_limit_reached",
+            "message": "The usage limit has been reached",
+            "plan_type": "plus",
+            "resets_at": 1780080252,
+            "resets_in_seconds": 1591,
+        },
+    )
+
+    summary = agent._summarize_api_error(error)
+
+    assert "HTTP 429" in summary
+    assert "usage limit" in summary.lower()
+    assert "1591" in summary
+    assert "reset_hhmm=00:26" in summary
+    assert "resets_at=1780080252" in summary
+
+
 @pytest.fixture()
 def agent_with_memory_tool():
     """Agent whose valid_tool_names includes 'memory'."""
@@ -2074,6 +2095,43 @@ class TestExecuteToolCalls:
         assert "API usage limit reached" in result["final_response"]
         assert "8464" in result["final_response"]
         assert "reset_hhmm=02:21" in result["final_response"]
+        assert "after 3 retries" not in result["final_response"]
+
+
+    def test_run_conversation_flat_usage_limit_reached_returns_reset_without_retrying(self, agent):
+        class _UsageLimitError(Exception):
+            status_code = 429
+            body = {
+                "type": "usage_limit_reached",
+                "message": "The usage limit has been reached",
+                "plan_type": "plus",
+                "resets_at": 1780080252,
+                "resets_in_seconds": 1591,
+            }
+
+            def __str__(self):
+                return "Error code: 429 - {'error': {'type': 'usage_limit_reached'}}"
+
+        calls = {"count": 0}
+
+        def _fake_api_call(api_kwargs):
+            calls["count"] += 1
+            raise _UsageLimitError()
+
+        agent._interruptible_api_call = _fake_api_call
+        agent._persist_session = lambda *args, **kwargs: None
+        agent._save_trajectory = lambda *args, **kwargs: None
+
+        with patch("run_agent.time.sleep", return_value=None) as sleep_mock:
+            result = agent.run_conversation("hello")
+
+        assert result["completed"] is False
+        assert result["failed"] is True
+        assert calls["count"] == 1
+        sleep_mock.assert_not_called()
+        assert "API usage limit reached" in result["final_response"]
+        assert "1591" in result["final_response"]
+        assert "reset_hhmm=00:26" in result["final_response"]
         assert "after 3 retries" not in result["final_response"]
 
 
