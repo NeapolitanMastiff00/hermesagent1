@@ -615,6 +615,42 @@ def _send_media_via_adapter(
             logger.warning("Job '%s': failed to send media %s: %s", job.get("id", "?"), media_path, e)
 
 
+_EDITABLE_MARKER = "[HERMES_EDITABLE]"
+
+
+def _parse_editable_delivery(content: str) -> tuple[bool, str]:
+    """Return (editable, cleaned_content) for cron output.
+
+    Cron/no-agent output may reach delivery either as raw script stdout or as a
+    saved-output Markdown body with a cron header before the script stdout. Treat
+    ``[HERMES_EDITABLE]`` as control metadata in both positions, but only accept
+    an interior marker when it follows a cron-style ``---`` separator.
+    """
+    if not isinstance(content, str):
+        return False, content
+
+    def strip_leading_newline(value: str) -> str:
+        if value.startswith("\r\n"):
+            return value[2:]
+        if value.startswith("\n"):
+            return value[1:]
+        return value
+
+    stripped = content.lstrip()
+    if stripped.startswith(_EDITABLE_MARKER):
+        return True, strip_leading_newline(stripped[len(_EDITABLE_MARKER):])
+
+    marker_index = content.find(_EDITABLE_MARKER)
+    if marker_index == -1:
+        return False, content
+
+    before = content[:marker_index]
+    if "\n---\n" not in before and "\r\n---\r\n" not in before:
+        return False, content
+
+    return True, strip_leading_newline(content[marker_index + len(_EDITABLE_MARKER):])
+
+
 def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Optional[str]:
     """
     Deliver job output to the configured target(s) (origin chat, specific platform, etc.).
@@ -647,7 +683,9 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
     except Exception:
         pass
 
-    if wrap_response:
+    editable_delivery, content = _parse_editable_delivery(content)
+
+    if wrap_response and not editable_delivery:
         task_name = job.get("name", job["id"])
         job_id = job.get("id", "")
         delivery_content = (
@@ -723,38 +761,104 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
                 adapter_ok = True
                 if text_to_send:
                     from agent.async_utils import safe_schedule_threadsafe
-                    future = safe_schedule_threadsafe(
-                        runtime_adapter.send(chat_id, text_to_send, metadata=send_metadata),
-                        loop,
-                    )
-                    if future is None:
-                        adapter_ok = False
+                    if editable_delivery and not media_files and hasattr(runtime_adapter, "edit_message"):
+                        from gateway import editable_messages as editable_state
+
+                        owner_kind = "cron_job"
+                        owner_id = str(job.get("id", "unknown"))
+                        state_row = editable_state.get(owner_kind, owner_id, platform_name, str(chat_id), str(thread_id) if thread_id else None)
+                        if state_row and state_row.get("state") in {"failed", "fallback"}:
+                            logger.info("Job '%s': editable state is %s; using append-only fallback", job["id"], state_row.get("state"))
+                            state_row = None
+                        message_id = state_row.get("message_id") if state_row else None
+                        edit_chat_id = str(thread_id or chat_id)
+                        send_result = None
+                        if message_id:
+                            future = safe_schedule_threadsafe(
+                                runtime_adapter.edit_message(edit_chat_id, str(message_id), text_to_send),
+                                loop,
+                            )
+                            if future is None:
+                                adapter_ok = False
+                            else:
+                                try:
+                                    send_result = future.result(timeout=60)
+                                except TimeoutError:
+                                    future.cancel()
+                                    raise
+                                if send_result and getattr(send_result, "success", False):
+                                    editable_state.mark_tick(owner_kind, owner_id, platform_name, str(chat_id), str(thread_id) if thread_id else None, text_to_send)
+                                    logger.info("Job '%s': edited existing cron message %s", job["id"], message_id)
+                                else:
+                                    err = getattr(send_result, "error", "unknown") if send_result else "unknown"
+                                    editable_state.mark_error(owner_kind, owner_id, platform_name, str(chat_id), str(thread_id) if thread_id else None, err, state="fallback")
+                                    logger.warning(
+                                        "Job '%s': editable cron update failed for message %s (%s); sending replacement",
+                                        job["id"], message_id, err,
+                                    )
+                                    message_id = None
+                        if adapter_ok and not message_id:
+                            future = safe_schedule_threadsafe(
+                                runtime_adapter.send(chat_id, text_to_send, metadata=send_metadata),
+                                loop,
+                            )
+                            if future is None:
+                                adapter_ok = False
+                            else:
+                                try:
+                                    send_result = future.result(timeout=60)
+                                except TimeoutError:
+                                    future.cancel()
+                                    raise
+                                if send_result and getattr(send_result, "success", False):
+                                    message_id = getattr(send_result, "message_id", None)
+                                    if message_id:
+                                        editable_state.upsert(
+                                            owner_kind=owner_kind,
+                                            owner_id=owner_id,
+                                            platform=platform_name,
+                                            chat_id=str(chat_id),
+                                            thread_id=str(thread_id) if thread_id else None,
+                                            message_id=str(message_id),
+                                            state="active",
+                                            content=text_to_send,
+                                            payload={"job_name": job.get("name"), "deliver": job.get("deliver")},
+                                        )
+                                else:
+                                    adapter_ok = False
                     else:
-                        try:
-                            send_result = future.result(timeout=60)
-                        except TimeoutError:
-                            future.cancel()
-                            raise
-                        if send_result and not getattr(send_result, "success", True):
-                            err = getattr(send_result, "error", "unknown")
-                            logger.warning(
-                                "Job '%s': live adapter send to %s:%s failed (%s), falling back to standalone",
-                                job["id"], platform_name, chat_id, err,
-                            )
-                            adapter_ok = False  # fall through to standalone path
-                        elif (
-                            send_result
-                            and thread_id
-                            and getattr(send_result, "raw_response", None)
-                            and send_result.raw_response.get("thread_fallback")
-                        ):
-                            requested_thread_id = send_result.raw_response.get("requested_thread_id") or thread_id
-                            msg = (
-                                f"configured thread_id {requested_thread_id} for "
-                                f"{platform_name}:{chat_id} was not found; delivered without thread_id"
-                            )
-                            logger.warning("Job '%s': %s", job["id"], msg)
-                            delivery_errors.append(msg)
+                        future = safe_schedule_threadsafe(
+                            runtime_adapter.send(chat_id, text_to_send, metadata=send_metadata),
+                            loop,
+                        )
+                        if future is None:
+                            adapter_ok = False
+                        else:
+                            try:
+                                send_result = future.result(timeout=60)
+                            except TimeoutError:
+                                future.cancel()
+                                raise
+                            if send_result and not getattr(send_result, "success", True):
+                                err = getattr(send_result, "error", "unknown")
+                                logger.warning(
+                                    "Job '%s': live adapter send to %s:%s failed (%s), falling back to standalone",
+                                    job["id"], platform_name, chat_id, err,
+                                )
+                                adapter_ok = False  # fall through to standalone path
+                            elif (
+                                send_result
+                                and thread_id
+                                and getattr(send_result, "raw_response", None)
+                                and send_result.raw_response.get("thread_fallback")
+                            ):
+                                requested_thread_id = send_result.raw_response.get("requested_thread_id") or thread_id
+                                msg = (
+                                    f"configured thread_id {requested_thread_id} for "
+                                    f"{platform_name}:{chat_id} was not found; delivered without thread_id"
+                                )
+                                logger.warning("Job '%s': %s", job["id"], msg)
+                                delivery_errors.append(msg)
 
                 # Send extracted media files as native attachments via the live adapter
                 if adapter_ok and media_files:
