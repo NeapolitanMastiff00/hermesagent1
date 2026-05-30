@@ -171,3 +171,17 @@ gateway:
   no_active_agent: "没有活跃代理 — /steer 已排队等待下一轮。"
   agent_running_model: "代理正在运行 — 请等待或先 /stop，然后再切换模型。"
   quick_cmd_timeout: "快速命令超时（30秒）。"
+  confirm:
+    title: "⚠️ **确认 /{command}**"
+    choose: "请选择："
+    once: "• **批准一次** — 仅此次执行"
+    always: "• **始终批准** — 执行并不再提示"
+    cancel: "• **取消** — 保留当前对话"
+    fallback: "_文本回复：发送 `/approve`、`/always` 或 `/cancel`。_"
+    cancelled: "🟡 /{command} 已取消。对话未改变。"
+    always_note: "ℹ️ 未来的 /clear、/new、/reset 和 /undo 将不再确认。如需重新启用，在 config.yaml 中设置 `approvals.destructive_slash_confirm: true`。"
+  reset:
+    header_default: "✨ 新会话已开始"
+    model: "◆ 模型：`{model}`"
+    provider: "◆ 提供商：{provider}"
+    context: "◆ 上下文：{ctx_display} tokens ({ctx_source})"
