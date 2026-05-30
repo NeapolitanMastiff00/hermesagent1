@@ -230,21 +230,19 @@ def _redact_gateway_user_facing_secrets(text: str) -> str:
 def _gateway_provider_error_reply(text: str) -> str:
     """Map raw provider/API errors to a short user-safe Telegram reply."""
     if _GATEWAY_AUTH_ERROR_RE.search(text):
-        return (
-            "⚠️ Provider authentication failed. Check the configured credentials; "
-            "raw provider details are in the gateway logs."
-        )
+        return t("gateway.error.auth_failed",
+                 "⚠️ Provider authentication failed. Check the configured credentials; "
+                 "raw provider details are in the gateway logs.")
     if _GATEWAY_PROVIDER_POLICY_RE.search(text):
-        return (
-            "⚠️ The model provider rejected the request. I kept the raw provider "
-            "error out of chat; check gateway logs for details or try rephrasing."
-        )
+        return t("gateway.error.policy_rejected",
+                 "⚠️ The model provider rejected the request. I kept the raw provider "
+                 "error out of chat; check gateway logs for details or try rephrasing.")
     if _GATEWAY_RATE_LIMIT_RE.search(text):
-        return "⏱️ The model provider is rate-limiting requests. Please wait a moment and try again."
-    return (
-        "⚠️ The model provider failed after retries. I kept raw provider details "
-        "out of chat; check gateway logs for diagnostics."
-    )
+        return t("gateway.error.rate_limited",
+                 "⏱️ The model provider is rate-limiting requests. Please wait a moment and try again.")
+    return t("gateway.error.provider_failed",
+             "⚠️ The model provider failed after retries. I kept raw provider details "
+             "out of chat; check gateway logs for diagnostics.")
 
 
 _GATEWAY_PROVIDER_ERROR_SHAPE_RE = re.compile(
@@ -1680,25 +1678,25 @@ def _normalize_empty_agent_response(
             for p in ("context", "token", "too large", "too long", "exceed", "payload")
         ) or ("400" in error_str and history_len > 50)
         if is_context_failure:
-            return (
-                "⚠️ Session too large for the model's context window.\n"
-                "Use /compact to compress the conversation, or "
-                "/reset to start fresh."
-            )
-        return (
-            f"The request failed: {str(error_detail)[:300]}\n"
-            "Try again or use /reset to start a fresh session."
-        )
+            return t("gateway.error.context_too_large",
+                     "⚠️ Session too large for the model's context window.\n"
+                     "Use /compact to compress the conversation, or "
+                     "/reset to start fresh.")
+        return t("gateway.error.request_failed",
+                 "The request failed: {error}\n"
+                 "Try again or use /reset to start a fresh session."
+                 ).format(error=str(error_detail)[:300])
 
     api_calls = int(agent_result.get("api_calls", 0) or 0)
     if api_calls > 0 and not agent_result.get("interrupted"):
         if agent_result.get("partial"):
             err = agent_result.get("error", "processing incomplete")
-            return f"⚠️ Processing stopped: {str(err)[:200]}. Try again."
-        return (
-            "⚠️ Processing completed but no response was generated. "
-            "This may be a transient error — try sending your message again."
-        )
+            return t("gateway.error.processing_stopped",
+                     "⚠️ Processing stopped: {error}. Try again."
+                     ).format(error=str(err)[:200])
+        return t("gateway.error.no_response",
+                 "⚠️ Processing completed but no response was generated. "
+                 "This may be a transient error — try sending your message again.")
 
     return response
 
@@ -3307,9 +3305,13 @@ class GatewayRunner:
             thread_meta = self._thread_metadata_for_source(event.source, reply_anchor)
             if self._queue_during_drain_enabled():
                 self._queue_or_replace_pending_event(session_key, event)
-                message = f"⏳ Gateway {self._status_action_gerund()} — queued for the next turn after it comes back."
+                message = t("gateway.busy.queued_during_drain",
+                            "⏳ Gateway {action} — queued for the next turn after it comes back."
+                            ).format(action=self._status_action_gerund())
             else:
-                message = f"⏳ Gateway is {self._status_action_gerund()} and is not accepting another turn right now."
+                message = t("gateway.busy.not_accepting",
+                            "⏳ Gateway is {action} and is not accepting another turn right now."
+                            ).format(action=self._status_action_gerund())
 
             await adapter._send_with_retry(
                 chat_id=event.source.chat_id,
@@ -3460,26 +3462,34 @@ class GatewayRunner:
         status_detail = f" ({', '.join(status_parts)})" if status_parts else ""
         if is_steer_mode:
             message = (
-                f"⏩ Steered into current run{status_detail}. "
-                f"Your message arrives after the next tool call."
+                t("gateway.busy.steered",
+                  "⏩ Steered into current run{detail}. "
+                  "Your message arrives after the next tool call."
+                  ).format(detail=status_detail)
             )
         elif is_queue_mode and demoted_for_subagents:
             # #30170 — explain the demotion so the user knows their
             # follow-up didn't accidentally kill the subagent and
             # discovers `/stop` as the explicit escape hatch.
             message = (
-                f"⏳ Subagent working{status_detail} — your message is queued for "
-                f"when it finishes (use /stop to cancel everything)."
+                t("gateway.busy.subagent_queued",
+                  "⏳ Subagent working{detail} — your message is queued for "
+                  "when it finishes (use /stop to cancel everything)."
+                  ).format(detail=status_detail)
             )
         elif is_queue_mode:
             message = (
-                f"⏳ Queued for the next turn{status_detail}. "
-                f"I'll respond once the current task finishes."
+                t("gateway.busy.queued",
+                  "⏳ Queued for the next turn{detail}. "
+                  "I'll respond once the current task finishes."
+                  ).format(detail=status_detail)
             )
         else:
             message = (
-                f"⚡ Interrupting current task{status_detail}. "
-                f"I'll respond to your message shortly."
+                t("gateway.busy.interrupting",
+                  "⚡ Interrupting current task{detail}. "
+                  "I'll respond to your message shortly."
+                  ).format(detail=status_detail)
             )
 
         # First-touch onboarding: the very first time a user sends a message

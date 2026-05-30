@@ -429,6 +429,10 @@ def _requires_argument(args_hint: str) -> bool:
 def gateway_help_lines() -> list[str]:
     """Generate gateway help text lines from the registry."""
     overrides = _resolve_config_gates()
+    try:
+        from agent.i18n import t as _t
+    except Exception:
+        _t = None
     lines: list[str] = []
     for cmd in COMMAND_REGISTRY:
         if not _is_gateway_available(cmd, overrides):
@@ -441,7 +445,8 @@ def gateway_help_lines() -> list[str]:
                 continue
             alias_parts.append(f"`/{a}`")
         alias_note = f" (alias: {', '.join(alias_parts)})" if alias_parts else ""
-        lines.append(f"`/{cmd.name}{args}` -- {cmd.description}{alias_note}")
+        desc = _t(f"cmd.{cmd.name}", cmd.description) if _t else cmd.description
+        lines.append(f"`/{cmd.name}{args}` -- {desc}{alias_note}")
     return lines
 
 
@@ -1820,3 +1825,19 @@ def _file_size_label(path: str) -> str:
     if size < 1024 * 1024 * 1024:
         return f"{size / (1024 * 1024):.1f}M"
     return f"{size / (1024 * 1024 * 1024):.1f}G"
+
+
+# ---------------------------------------------------------------------------
+# i18n helper — translate command descriptions for CLI display
+# ---------------------------------------------------------------------------
+
+def translate_cmd_desc(cmd_name: str, default: str) -> str:
+    """Return the translated description for a command, or *default*.
+    Thin wrapper around ``agent.i18n.t()`` with the ``cmd.`` prefix.
+    Safe to call even when i18n is not configured — returns *default*.
+    """
+    try:
+        from agent.i18n import t
+        return t(f"cmd.{cmd_name}", default)
+    except Exception:
+        return default

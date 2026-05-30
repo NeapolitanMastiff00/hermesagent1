@@ -1,258 +1,210 @@
-"""Lightweight internationalization (i18n) for Hermes static user-facing messages.
+"""Internationalization (i18n) support for Hermes Agent.
 
-Scope (thin slice, by design): only the highest-impact static strings shown
-to the user by Hermes itself -- approval prompts, a handful of gateway slash
-command replies, restart-drain notices.  Agent-generated output, log lines,
-error tracebacks, tool outputs, and slash-command descriptions all stay in
-English.
+Provides a lightweight translation overlay for user-facing CLI/UI text.
+The agent's internal prompts and tool descriptions remain in English for
+LLM consumption; only the display layer is translated.
 
-Catalog files live under ``locales/<lang>.yaml`` at the repo root.  Each
-catalog is a flat dict keyed by dotted paths (e.g. ``approval.choose`` or
-``gateway.approval_expired``).  Missing keys fall back to English; if English
-is missing too, the key path itself is returned so a broken catalog never
-crashes the agent.
+Design:
+  - Language packs are YAML files in ``~/.hermes/locales/<lang>.yaml``
+  - The active language is set via ``config.yaml`` → ``locale.language``
+  - ``t(key, default)`` returns the translated string, falling back to
+    *default* (the hardcoded English) when no translation exists
+  - Zero-config: if no locale is set or no pack file exists, every call
+    returns its *default* unchanged — the codebase behaves identically
+    to the untranslated version
 
 Usage::
 
     from agent.i18n import t
-    print(t("approval.choose_long"))                       # current lang
-    print(t("gateway.draining", count=3))                  # {count} formatted
-    print(t("approval.choose_long", lang="zh"))            # explicit override
 
-Language resolution order:
-    1. Explicit ``lang=`` argument passed to :func:`t`
-    2. ``HERMES_LANGUAGE`` environment variable (for tests / quick override)
-    3. ``display.language`` from config.yaml
-    4. ``"en"`` (baseline)
+    # In commands.py — wrap the English description
+    description=t("cmd.new", "Start a new session (fresh session ID + history)")
 
-Supported languages: en, zh, ja, de, es, fr, tr, uk.  Unknown values fall back to en.
+    # In cli.py — wrap UI messages
+    _cprint(t("ui.tip", "Tip: Just type your message to chat with Hermes!"))
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import threading
-from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Dict
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_LANGUAGES: tuple[str, ...] = (
-    "en", "zh", "zh-hant", "ja", "de", "es", "fr", "tr", "uk",
-    "af", "ko", "it", "ga", "pt", "ru", "hu",
-)
-DEFAULT_LANGUAGE = "en"
+# ---------------------------------------------------------------------------
+# Internal state
+# ---------------------------------------------------------------------------
 
-# Accept a few natural aliases so users who type "chinese" / "zh-CN" / "jp"
-# get the right catalog instead of silently falling back to English.
-_LANGUAGE_ALIASES: dict[str, str] = {
-    "english": "en", "en-us": "en", "en-gb": "en",
-    # Simplified Chinese — explicit codes route here; bare "chinese" / "mandarin"
-    # also default to Simplified since that's the larger user base.
-    "chinese": "zh", "mandarin": "zh", "zh-cn": "zh", "zh-hans": "zh", "zh-sg": "zh",
-    # Traditional Chinese — distinct catalog.  Cover Taiwan / Hong Kong / Macau
-    # locale tags plus the common "traditional" alias.
-    "traditional-chinese": "zh-hant", "traditional_chinese": "zh-hant",
-    "zh-tw": "zh-hant", "zh-hk": "zh-hant", "zh-mo": "zh-hant",
-    "japanese": "ja", "jp": "ja", "ja-jp": "ja",
-    "german": "de", "deutsch": "de", "de-de": "de", "de-at": "de", "de-ch": "de",
-    "spanish": "es", "español": "es", "espanol": "es", "es-es": "es", "es-mx": "es", "es-ar": "es",
-    "french": "fr", "français": "fr", "france": "fr", "fr-fr": "fr", "fr-be": "fr", "fr-ca": "fr", "fr-ch": "fr",
-    "ukrainian": "uk", "ukrainisch": "uk", "українська": "uk", "uk-ua": "uk", "ua": "uk",
-    "turkish": "tr", "türkçe": "tr", "tr-tr": "tr",
-    # Afrikaans — South African Dutch-derived language; "af-ZA" is the common BCP-47 tag.
-    "afrikaans": "af", "af-za": "af",
-    # Korean
-    "korean": "ko", "한국어": "ko", "ko-kr": "ko",
-    # Italian
-    "italian": "it", "italiano": "it", "it-it": "it", "it-ch": "it",
-    # Irish (Gaeilge) — ga is the BCP-47 code
-    "irish": "ga", "gaeilge": "ga", "ga-ie": "ga",
-    # Portuguese — bare "portuguese" routes to European Portuguese; pt-br
-    # is in the same family but rendered identically here (no separate br catalog).
-    "portuguese": "pt", "português": "pt", "portugues": "pt",
-    "pt-pt": "pt", "pt-br": "pt", "brazilian": "pt", "brasileiro": "pt",
-    # Russian
-    "russian": "ru", "русский": "ru", "ru-ru": "ru",
-    # Hungarian
-    "hungarian": "hu", "magyar": "hu", "hu-hu": "hu",
-}
-
-_catalog_cache: dict[str, dict[str, str]] = {}
-_catalog_lock = threading.Lock()
+_translations: Dict[str, str] = {}
+_locale_loaded: bool = False
+_locale_code: str = "en"
+_lock = threading.Lock()
 
 
-def _locales_dir() -> Path:
-    """Return the directory containing locale YAML files.
-
-    Lives next to the repo root so both the bundled install and editable
-    checkouts find it without PYTHONPATH gymnastics.
-    """
-    # agent/i18n.py -> agent/ -> repo root
-    return Path(__file__).resolve().parent.parent / "locales"
-
-
-def _normalize_lang(value: Any) -> str:
-    """Normalize a user-supplied language value to a supported code.
-
-    Accepts supported codes directly, common aliases (``chinese`` -> ``zh``),
-    and case-insensitive regional tags (``zh-CN`` -> ``zh``).  Returns the
-    default language for unknown values.
-    """
-    if not isinstance(value, str):
-        return DEFAULT_LANGUAGE
-    key = value.strip().lower()
-    if not key:
-        return DEFAULT_LANGUAGE
-    if key in SUPPORTED_LANGUAGES:
-        return key
-    if key in _LANGUAGE_ALIASES:
-        return _LANGUAGE_ALIASES[key]
-    # Try stripping a region suffix (e.g. "pt-br" -> "pt" won't be supported,
-    # but "zh-CN" -> "zh" will).
-    base = key.split("-", 1)[0]
-    if base in SUPPORTED_LANGUAGES:
-        return base
-    return DEFAULT_LANGUAGE
-
-
-def _load_catalog(lang: str) -> dict[str, str]:
-    """Load and flatten one locale YAML file into a dotted-key dict.
-
-    YAML files can be nested for human readability; this produces the flat
-    key space :func:`t` expects.  Cached per-language for the process.
-    """
-    with _catalog_lock:
-        cached = _catalog_cache.get(lang)
-        if cached is not None:
-            return cached
-
-    path = _locales_dir() / f"{lang}.yaml"
-    if not path.is_file():
-        logger.debug("i18n catalog missing for %s at %s", lang, path)
-        with _catalog_lock:
-            _catalog_cache[lang] = {}
-        return {}
-
+def _get_locale_from_config() -> str:
+    """Read locale.language from config.yaml without importing heavy deps."""
     try:
-        import yaml  # PyYAML is already a hermes dependency
-        with path.open("r", encoding="utf-8") as f:
-            raw = yaml.safe_load(f) or {}
-    except Exception as exc:
-        logger.warning("Failed to load i18n catalog %s: %s", path, exc)
-        with _catalog_lock:
-            _catalog_cache[lang] = {}
-        return {}
-
-    flat: dict[str, str] = {}
-    _flatten_into(raw, "", flat)
-    with _catalog_lock:
-        _catalog_cache[lang] = flat
-    return flat
+        from hermes_constants import get_hermes_home
+        config_path = get_hermes_home() / "config.yaml"
+        if not config_path.exists():
+            return "en"
+        import yaml
+        with open(config_path, "r", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        locale_cfg = cfg.get("locale") or {}
+        return str(locale_cfg.get("language", "en")).strip() or "en"
+    except Exception:
+        return "en"
 
 
-def _flatten_into(node: Any, prefix: str, out: dict[str, str]) -> None:
-    if isinstance(node, dict):
-        for key, value in node.items():
-            child_key = f"{prefix}.{key}" if prefix else str(key)
-            _flatten_into(value, child_key, out)
-    elif isinstance(node, str):
-        out[prefix] = node
-    # Non-string, non-dict leaves are ignored -- catalogs are text-only.
+def _load_translations(locale_code: str) -> Dict[str, str]:
+    """Load a language pack YAML file.
 
+    Search order:
+      1. ``~/.hermes/locales/<lang>.yaml`` (user overrides)
+      2. ``<repo>/locales/<lang>.yaml`` (bundled defaults, if present)
 
-@lru_cache(maxsize=1)
-def _config_language_cached() -> str | None:
-    """Read ``display.language`` from config.yaml once per process.
+    The YAML file should be a flat dict of ``dotted.key: translated_string``
+    pairs.  Nested dicts are flattened automatically::
 
-    Cached because ``t()`` is called in hot paths (every approval prompt,
-    every gateway reply) and re-reading YAML each call would be wasteful.
-    ``reset_language_cache()`` clears this when config changes at runtime
-    (e.g. after the setup wizard).
+        # locales/zh-CN.yaml
+        cmd:
+          new: "开始新会话（新的会话 ID + 历史）"
+          clear: "清屏并开始新会话"
+        ui:
+          tip: "提示：直接输入消息即可与 Hermes 对话！"
+
+    Becomes::
+
+        {"cmd.new": "开始新会话（新的会话 ID + 历史）", ...}
     """
+    if locale_code == "en":
+        return {}  # English is the built-in default — no pack needed
+
+    import yaml
+
+    # Search user dir first, then repo-bundled locales
     try:
-        from hermes_cli.config import load_config
-        cfg = load_config()
-        lang = (cfg.get("display") or {}).get("language")
-        if lang:
-            return _normalize_lang(lang)
-    except Exception as exc:
-        logger.debug("Could not read display.language from config: %s", exc)
-    return None
+        from hermes_constants import get_hermes_home
+        user_path = get_hermes_home() / "locales" / f"{locale_code}.yaml"
+    except Exception:
+        user_path = None
+
+    repo_path = Path(__file__).resolve().parent.parent / "locales" / f"{locale_code}.yaml"
+
+    for pack_path in [user_path, repo_path]:
+        if pack_path and pack_path.exists():
+            try:
+                with open(pack_path, "r", encoding="utf-8") as f:
+                    data = yaml.safe_load(f) or {}
+                result = _flatten_dict(data)
+                logger.debug("i18n: loaded %d entries from %s", len(result), pack_path)
+                return result
+            except Exception as exc:
+                logger.warning("Failed to load locale '%s' from %s: %s",
+                               locale_code, pack_path, exc)
+
+    logger.debug("Locale pack not found: %s", locale_code)
+    return {}
 
 
-def reset_language_cache() -> None:
-    """Invalidate cached language resolution and catalogs.
+def _flatten_dict(d: dict, prefix: str = "") -> Dict[str, str]:
+    """Recursively flatten a nested dict into dotted-key → value pairs.
 
-    Call after :func:`hermes_cli.config.save_config` if a running process
-    needs to pick up a changed ``display.language`` without restart.
+    Non-string leaf values (int, float, bool) are converted to strings.
     """
-    _config_language_cached.cache_clear()
-    with _catalog_lock:
-        _catalog_cache.clear()
+    result: Dict[str, str] = {}
+    for key, value in d.items():
+        full_key = f"{prefix}.{key}" if prefix else str(key)
+        if isinstance(value, dict):
+            result.update(_flatten_dict(value, full_key))
+        elif isinstance(value, str):
+            result[full_key] = value
+        elif isinstance(value, (int, float, bool)):
+            result[full_key] = str(value)
+        # None and other types are silently skipped
+    return result
 
 
-def get_language() -> str:
-    """Resolve the active language using env > config > default order."""
-    env_lang = os.environ.get("HERMES_LANGUAGE")
-    if env_lang:
-        return _normalize_lang(env_lang)
-    cfg_lang = _config_language_cached()
-    if cfg_lang:
-        return cfg_lang
-    return DEFAULT_LANGUAGE
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
 
-
-def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
-    """Translate a dotted key to the active language.
+def t(key: str, default: str = "") -> str:
+    """Translate a UI string by its dotted key.
 
     Parameters
     ----------
-    key
-        Dotted path into the catalog, e.g. ``"approval.choose_long"``.
-    lang
-        Explicit language override.  Takes precedence over env + config.
-    **format_kwargs
-        ``str.format`` substitution arguments (``t("gateway.drain", count=3)``
-        expects a catalog entry with a ``{count}`` placeholder).
+    key:
+        Dotted translation key, e.g. ``"cmd.new"``, ``"ui.tip"``.
+    default:
+        The hardcoded English fallback.  Returned when no translation
+        is available for the active locale.
 
     Returns
     -------
-    The translated string, or the English fallback if the key is missing in
-    the target language, or the bare key if English is also missing.
+    str
+        The translated string, or *default* if no translation exists.
+        If *default* is empty and no translation exists, returns *key*.
+        Never raises — returns *default* on any internal error.
     """
-    target = _normalize_lang(lang) if lang else get_language()
-    catalog = _load_catalog(target)
-    value = catalog.get(key)
+    global _locale_loaded, _translations, _locale_code
 
-    if value is None and target != DEFAULT_LANGUAGE:
-        # Fall through to English rather than showing a key path to the user.
-        value = _load_catalog(DEFAULT_LANGUAGE).get(key)
+    if not _locale_loaded:
+        with _lock:
+            if not _locale_loaded:  # double-check
+                try:
+                    _locale_code = _get_locale_from_config()
+                    _translations = _load_translations(_locale_code)
+                    if _translations:
+                        logger.info("i18n: loaded %d translations for '%s'",
+                                    len(_translations), _locale_code)
+                except Exception as exc:
+                    logger.warning("i18n: initialization failed: %s", exc)
+                    _locale_code = "en"
+                    _translations = {}
+                _locale_loaded = True
 
-    if value is None:
-        # Last-ditch: return the key itself.  A broken catalog should not
-        # crash anything; it just looks ugly until someone fixes it.
-        logger.debug("i18n miss: key=%r lang=%r", key, target)
-        value = key
+    return _translations.get(key, default if default else key)
 
-    if format_kwargs:
+
+def get_locale() -> str:
+    """Return the active locale code (e.g. ``'zh-CN'``, ``'en'``)."""
+    if not _locale_loaded:
+        _ = t("_init")  # trigger lazy load
+    return _locale_code
+
+
+def reload_translations() -> None:
+    """Force-reload translations (e.g. after config change)."""
+    global _locale_loaded, _translations, _locale_code
+    with _lock:
         try:
-            return value.format(**format_kwargs)
-        except (KeyError, IndexError, ValueError) as exc:
-            logger.warning(
-                "i18n format failed for key=%r lang=%r kwargs=%r: %s",
-                key, target, format_kwargs, exc,
-            )
-            return value
-    return value
+            _locale_code = _get_locale_from_config()
+            _translations = _load_translations(_locale_code)
+        except Exception as exc:
+            logger.warning("i18n: reload failed: %s", exc)
+            _locale_code = "en"
+            _translations = {}
+        _locale_loaded = True
+    logger.info("i18n: reloaded for '%s' (%d entries)",
+                _locale_code, len(_translations))
 
 
-__all__ = [
-    "SUPPORTED_LANGUAGES",
-    "DEFAULT_LANGUAGE",
-    "t",
-    "get_language",
-    "reset_language_cache",
-]
+def available_locales() -> list[str]:
+    """List locale codes that have a pack file in ``~/.hermes/locales/``."""
+    codes: set[str] = set()
+    try:
+        from hermes_constants import get_hermes_home
+        user_dir = get_hermes_home() / "locales"
+        if user_dir.exists():
+            codes.update(p.stem for p in user_dir.glob("*.yaml") if p.is_file())
+    except Exception:
+        pass
+    # Also check repo-bundled locales
+    repo_dir = Path(__file__).resolve().parent.parent / "locales"
+    if repo_dir.exists():
+        codes.update(p.stem for p in repo_dir.glob("*.yaml") if p.is_file())
+    return sorted(codes)
