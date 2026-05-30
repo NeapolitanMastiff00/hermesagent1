@@ -178,6 +178,8 @@ gateway:
     always: "• **始终批准** — 执行并不再提示"
     cancel: "• **取消** — 保留当前对话"
     fallback: "_文本回复：发送 `/approve`、`/always` 或 `/cancel`。_"
+    detail_new: "这将开始一个新会话并丢弃当前对话历史。"
+    detail_undo: "这将从历史记录中移除最后一轮用户/助手交互。"
     cancelled: "🟡 /{command} 已取消。对话未改变。"
     always_note: "ℹ️ 未来的 /clear、/new、/reset 和 /undo 将不再确认。如需重新启用，在 config.yaml 中设置 `approvals.destructive_slash_confirm: true`。"
   reset:

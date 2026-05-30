@@ -7983,10 +7983,9 @@ class GatewayRunner:
                 event=event,
                 command="new",
                 title="/new",
-                detail=(
+                detail=t("gateway.confirm.detail_new",
                     "This starts a fresh session and discards the current "
-                    "conversation history."
-                ),
+                    "conversation history."),
                 execute=_do_reset,
             )
 
@@ -8065,9 +8064,9 @@ class GatewayRunner:
                 except (ValueError, IndexError):
                     _undo_n = 1
             _undo_detail = (
-                "This removes the last user/assistant exchange from history."
+                t("gateway.confirm.detail_undo", "This removes the last user/assistant exchange from history.")
                 if _undo_n == 1
-                else f"This removes the last {_undo_n} user turns from history."
+                else t("gateway.confirm.detail_undo_n", "This removes the last {n} user turns from history.").format(n=_undo_n)
             )
             return await self._maybe_confirm_destructive_slash(
                 event=event,
