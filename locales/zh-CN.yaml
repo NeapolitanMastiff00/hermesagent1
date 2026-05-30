@@ -185,3 +185,4 @@ gateway:
     model: "◆ 模型：`{model}`"
     provider: "◆ 提供商：{provider}"
     context: "◆ 上下文：{ctx_display} tokens ({ctx_source})"
+  endpoint: "◆ 端点：{base_url}"
