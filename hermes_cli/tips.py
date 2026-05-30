@@ -2,6 +2,8 @@
 
 import random
 
+from agent.i18n import t
+
 
 # ---------------------------------------------------------------------------
 # Tip corpus — one-liners covering slash commands, CLI flags, config,
