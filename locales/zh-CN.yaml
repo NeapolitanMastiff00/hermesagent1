@@ -186,3 +186,9 @@ gateway:
     provider: "◆ 提供商：{provider}"
     context: "◆ 上下文：{ctx_display} tokens ({ctx_source})"
   endpoint: "◆ 端点：{base_url}"
+  shutdown:
+    restarting: "正在重启"
+    shutting_down: "正在关闭"
+    message: "⚠️ 网关{action} — {hint}"
+    restart_hint: "你当前的任务将被中断。重启后发送任意消息，我会尝试从上次中断的地方继续。"
+    stop_hint: "你当前的任务将被中断。"
