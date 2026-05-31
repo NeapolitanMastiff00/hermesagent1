@@ -477,6 +477,8 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
                     "docker_mount_cwd_to_workspace": config.get("docker_mount_cwd_to_workspace", False),
                     "docker_forward_env": config.get("docker_forward_env", []),
                     "docker_run_as_host_user": config.get("docker_run_as_host_user", False),
+                    "docker_env": config.get("docker_env", {}),
+                    "docker_extra_args": config.get("docker_extra_args", []),
                 }
 
             ssh_config = None
