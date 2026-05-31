@@ -84,6 +84,18 @@ gateway:
     nav_next:              "seguinte → `/commands {page}`"
     out_of_range:          "_(A página solicitada {requested} estava fora do intervalo, a mostrar a página {page}.)_"
 
+  confirm:
+    title:                 "⚠️ **Confirmar /{command}**"
+    detail_new:            "Isso inicia uma nova sessao e descarta o historico de conversa atual."
+    detail_undo:           "Isso remove a ultima troca usuario/assistente do historico."
+    choose:                "Escolha:"
+    once:                  "• **Aprovar uma vez** — prosseguir apenas desta vez"
+    always:                "• **Sempre aprovar** — prosseguir e silenciar este prompt permanentemente"
+    cancel:                "• **Cancelar** — manter a conversa atual"
+    fallback:              "_Fallback de texto: responda `/approve`, `/always` ou `/cancel`._"
+    cancelled:             "🟡 /{command} cancelado. Conversa inalterada."
+    always_note:           "ℹ️ Os futuros /clear, /new, /reset e /undo serao executados sem confirmacao. Reative via `approvals.destructive_slash_confirm: true` em config.yaml."
+
   compress:
     not_enough:            "Não há conversa suficiente para comprimir (são necessárias pelo menos 4 mensagens)."
     no_provider:           "Nenhum fornecedor configurado — não é possível comprimir."

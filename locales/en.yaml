@@ -99,6 +99,18 @@ gateway:
     nav_next:              "next → `/commands {page}`"
     out_of_range:          "_(Requested page {requested} was out of range, showing page {page}.)_"
 
+  confirm:
+    title:                 "⚠️ **Confirm /{command}**"
+    detail_new:            "This starts a fresh session and discards the current conversation history."
+    detail_undo:           "This removes the last user/assistant exchange from history."
+    choose:                "Choose:"
+    once:                  "• **Approve Once** — proceed this time only"
+    always:                "• **Always Approve** — proceed and silence this prompt permanently"
+    cancel:                "• **Cancel** — keep current conversation"
+    fallback:              "_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
+    cancelled:             "🟡 /{command} cancelled. Conversation unchanged."
+    always_note:           "ℹ️ Future /clear, /new, /reset, and /undo will run without confirmation. Re-enable via `approvals.destructive_slash_confirm: true` in config.yaml."
+
   compress:
     not_enough:            "Not enough conversation to compress (need at least 4 messages)."
     no_provider:           "No provider configured -- cannot compress."
