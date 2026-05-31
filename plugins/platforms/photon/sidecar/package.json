@@ -1,8 +1,8 @@
 {
-  "name": "@hermes-agent/photon-sidecar",
+  "name": "@hermes-agent/photon-adapter-module",
   "private": true,
   "version": "0.1.0",
-  "description": "Spectrum-ts bridge for the Hermes Agent Photon platform plugin.",
+  "description": "Private Spectrum SDK worker for the Hermes Agent Photon adapter.",
   "type": "module",
   "main": "index.mjs",
   "scripts": {

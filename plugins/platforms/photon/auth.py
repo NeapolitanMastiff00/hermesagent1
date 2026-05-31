@@ -3,7 +3,7 @@ Photon Dashboard + Spectrum API client and device-code login flow.
 
 This module is pure Python — it intentionally does not depend on
 ``spectrum-ts``.  All management-plane operations (login, create
-project, create user, register webhook) talk to Photon's HTTP API
+project, create user) talk to Photon's HTTP API
 directly:
 
     Dashboard API   https://app.photon.codes/api/...
@@ -12,8 +12,8 @@ directly:
     Spectrum API    https://spectrum.photon.codes/projects/{id}/...
                     HTTP Basic with (projectId, projectSecret)
 
-The webhook receiver + Node sidecar in ``adapter.py`` consume the
-Spectrum project credentials from Hermes' canonical ``~/.hermes/.env``.
+The local adapter in ``adapter.py`` consumes the Spectrum project
+credentials from Hermes' canonical ``~/.hermes/.env``.
 Photon's dashboard/device token is also persisted there as
 ``PHOTON_DASHBOARD_TOKEN`` so Photon secrets have one storage surface.
 
@@ -23,7 +23,6 @@ Reference docs (read at integration time):
   https://photon.codes/docs/api-reference/device-login/exchange-device-code-for-token
   https://photon.codes/docs/api-reference/projects/create-project
   https://photon.codes/docs/api-reference/users/create-user
-  https://photon.codes/docs/webhooks/overview
 """
 from __future__ import annotations
 
@@ -207,7 +206,6 @@ def ensure_phone_allowed(phone_number: str) -> str:
 
 def store_project_credentials(project_id: str, project_secret: str, **extra: Any) -> None:
     """Persist the Spectrum project's id+secret to Hermes' canonical .env."""
-    _ = extra
     try:
         from hermes_cli.config import save_env_value  # type: ignore
     except ImportError as exc:
@@ -217,6 +215,12 @@ def store_project_credentials(project_id: str, project_secret: str, **extra: Any
 
     save_env_value("PHOTON_PROJECT_ID", project_id)
     save_env_value("PHOTON_PROJECT_SECRET", project_secret)
+    name = str(extra.get("name") or extra.get("project_name") or "").strip()
+    if name:
+        save_env_value("PHOTON_PROJECT_NAME", name)
+    dashboard_project_id = str(extra.get("dashboard_project_id") or "").strip()
+    if dashboard_project_id:
+        save_env_value("PHOTON_DASHBOARD_PROJECT_ID", dashboard_project_id)
 
 
 @contextmanager
@@ -1155,7 +1159,7 @@ def find_project_user_by_phone(
         )
     for user in list_project_users(project_id, project_secret):
         normalized = normalize_user(user)
-        if normalized.get("phone_number") == phone:
+        if phone in set(normalized.get("phone_numbers") or []):
             return normalized
     return None
 
@@ -1169,6 +1173,7 @@ def normalize_user(user: Dict[str, Any]) -> Dict[str, Any]:
         user = {**nested, **{k: v for k, v in user.items() if k != "data"}}
     profile = user.get("profile") if isinstance(user.get("profile"), dict) else {}
     raw = user.get("raw") if isinstance(user.get("raw"), dict) else {}
+    phone_numbers = _user_phone_numbers(user, profile, raw)
     return {
         "id": _first_string(
             user.get("id"),
@@ -1180,21 +1185,43 @@ def normalize_user(user: Dict[str, Any]) -> Dict[str, Any]:
             user.get("phoneNumber"),
             user.get("phone_number"),
             user.get("phone"),
+            user.get("submittedPhoneNumber"),
+            user.get("submitted_phone_number"),
             profile.get("phoneNumber"),
             profile.get("phone_number"),
+            profile.get("submittedPhoneNumber"),
+            profile.get("submitted_phone_number"),
             raw.get("phoneNumber"),
             raw.get("phone_number"),
+            raw.get("submittedPhoneNumber"),
+            raw.get("submitted_phone_number"),
         ),
         "assigned_phone_number": _first_string(
             user.get("assignedPhoneNumber"),
             user.get("assigned_phone_number"),
             user.get("assignedNumber"),
             user.get("assigned_number"),
+            user.get("imessageNumber"),
+            user.get("iMessageNumber"),
+            user.get("imessage_number"),
+            user.get("photonNumber"),
+            user.get("photon_number"),
             profile.get("assignedPhoneNumber"),
             profile.get("assigned_phone_number"),
+            profile.get("imessageNumber"),
+            profile.get("iMessageNumber"),
+            profile.get("imessage_number"),
+            profile.get("photonNumber"),
+            profile.get("photon_number"),
             raw.get("assignedPhoneNumber"),
             raw.get("assigned_phone_number"),
+            raw.get("imessageNumber"),
+            raw.get("iMessageNumber"),
+            raw.get("imessage_number"),
+            raw.get("photonNumber"),
+            raw.get("photon_number"),
         ),
+        "phone_numbers": phone_numbers,
         "project_id": _first_string(
             user.get("projectId"),
             user.get("project_id"),
@@ -1203,6 +1230,40 @@ def normalize_user(user: Dict[str, Any]) -> Dict[str, Any]:
         ),
         "raw": user,
     }
+
+
+def _user_phone_numbers(*containers: Dict[str, Any]) -> list[str]:
+    keys = (
+        "phoneNumber",
+        "phone_number",
+        "phone",
+        "submittedPhoneNumber",
+        "submitted_phone_number",
+        "operatorPhone",
+        "operator_phone",
+        "assignedPhoneNumber",
+        "assigned_phone_number",
+        "assignedNumber",
+        "assigned_number",
+        "imessageNumber",
+        "iMessageNumber",
+        "imessage_number",
+        "photonNumber",
+        "photon_number",
+    )
+    seen: set[str] = set()
+    phones: list[str] = []
+    for container in containers:
+        if not isinstance(container, dict):
+            continue
+        for key in keys:
+            value = container.get(key)
+            if isinstance(value, str):
+                phone = value.strip()
+                if E164_RE.match(phone) and phone not in seen:
+                    seen.add(phone)
+                    phones.append(phone)
+    return phones
 
 
 def _user_items(data: Any) -> list[Dict[str, Any]]:
@@ -1231,53 +1292,12 @@ def _user_items(data: Any) -> list[Dict[str, Any]]:
     return [item for item in items if isinstance(item, dict)]
 
 
-# ---------------------------------------------------------------------------
-# Spectrum API: webhook registration
-#
-# Endpoints from https://photon.codes/docs/webhooks/overview:
-#   POST   /projects/{id}/webhooks/          register, returns signing secret ONCE
-#   GET    /projects/{id}/webhooks/          list
-#   DELETE /projects/{id}/webhooks/{wid}     remove
-
-def register_webhook(
-    project_id: str, project_secret: str, *, webhook_url: str,
-) -> Dict[str, Any]:
-    """Register a webhook URL with Photon and return the API response.
-
-    Photon returns the per-URL signing secret exactly once in this
-    response, so callers who need to persist it should hand the
-    response to :func:`persist_webhook_signing_secret` immediately —
-    that helper writes the value into ``~/.hermes/.env`` (mode 0o600,
-    existing entries preserved) without the secret value ever needing
-    to leave this module.
-    """
-    if httpx is None:
-        raise RuntimeError("httpx is required for Photon webhook registration")
-    url = f"{_spectrum_host()}/projects/{project_id}/webhooks/"
-    resp = httpx.post(
-        url,
-        json={"webhookUrl": webhook_url},
-        auth=(project_id, project_secret),
-        timeout=30.0,
-    )
-    resp.raise_for_status()
-    data = resp.json() or {}
-    if not data.get("succeed"):
-        raise RuntimeError(
-            f"Photon register-webhook failed: {data.get('message') or data}"
-        )
-    return data.get("data") or {}
-
-
 def print_credential_summary(emit: Any = print) -> None:
     """Pretty-print the credential status table via the *emit* callback.
 
-    Same isolation rationale as :func:`persist_webhook_signing_secret`:
-    all secret-bearing reads happen inside this function; the *emit*
+    All secret-bearing reads happen inside this function; the *emit*
     callback only ever receives display literals like ``"✓ stored"``
-    or a project UUID. No tainted variable ever escapes into the
-    caller's scope. Default ``emit=print`` so the function is usable
-    directly from a CLI handler with zero plumbing.
+    or a project UUID.
     """
     # Resolve every credential read into a plain display string FIRST,
     # in a tight block. The intermediate `labels` dict only ever stores
@@ -1295,10 +1315,6 @@ def print_credential_summary(emit: Any = print) -> None:
     pid, sec = load_project_credentials()
     labels["project_id"] = pid if pid else "✗ missing"
     labels["project_key"] = "✓ stored" if sec else "✗ missing"
-    if _get_hermes_env_value("PHOTON_WEBHOOK_SECRET"):
-        labels["webhook_key"] = "✓ set"
-    else:
-        labels["webhook_key"] = "⚠ unset — verification disabled"
 
     rows = [
         "Photon iMessage status",
@@ -1306,7 +1322,6 @@ def print_credential_summary(emit: Any = print) -> None:
         "  device token        : " + labels["device_token"],
         "  project id          : " + labels["project_id"],
         "  project key         : " + labels["project_key"],
-        "  webhook key         : " + labels["webhook_key"],
     ]
     emit("\n".join(rows))
 
@@ -1315,9 +1330,7 @@ def credential_summary() -> Dict[str, str]:
     """Return a fully pre-formatted credential status dict.
 
     Caller-safe: every value is one of ``"✓ stored"`` / ``"✗ missing"``
-    / ``"⚠ unset — verification disabled"`` / ``"✓ set"`` literals, or a
-    UUID for the project id. No secret-bearing string ever leaves this
-    function — read-and-bool-cast happens entirely inside the closure.
+    literals, or a UUID for the project id.
     """
     def _present_token() -> str:
         return "✓ stored" if load_photon_token() else "✗ missing (run `hermes photon login`)"
@@ -1330,95 +1343,8 @@ def credential_summary() -> Dict[str, str]:
         _pid, sec = load_project_credentials()
         return "✓ stored" if sec else "✗ missing"
 
-    def _present_webhook_secret() -> str:
-        return "✓ set" if _get_hermes_env_value("PHOTON_WEBHOOK_SECRET") else "⚠ unset — verification disabled"
-
     return {
         "device_token": _present_token(),
         "project_id": _present_project_id(),
         "project_key": _present_project_secret(),
-        "webhook_key": _present_webhook_secret(),
     }
-
-
-def persist_webhook_signing_secret(
-    webhook_data: Dict[str, Any],
-    *,
-    on_summary: Optional[Any] = None,
-) -> bool:
-    """Persist a webhook signing secret via Hermes' canonical .env writer.
-
-    Delegates to :func:`hermes_cli.config.save_env_value` — the same
-    helper that backs every other API-key persistence path in Hermes
-    Agent (OpenAI key, Anthropic key, Telegram token, ...). The secret
-    value is read directly from ``webhook_data['signingSecret']`` (or
-    ``['secret']`` fallback) and handed to that helper without ever
-    being bound to a local in any module that prints or logs.
-
-    Returns ``True`` on success, ``False`` if the response had no
-    secret OR the write failed. The optional ``on_summary`` callable
-    receives a plain string with no credential material, suitable for
-    printing — e.g. ``"Wrote to /home/u/.hermes/.env"`` or
-    ``"register response: {redacted dict json}"``.  We do the
-    formatting here so callers stay clear of the taint flow CodeQL
-    tracks through functions that touch secrets.
-    """
-    if not isinstance(webhook_data, dict):
-        return False
-    has_secret = bool(webhook_data.get("signingSecret") or webhook_data.get("secret"))
-    redacted = {
-        k: ("<redacted>" if k in ("signingSecret", "secret") else v)
-        for k, v in webhook_data.items()
-    }
-    if on_summary is not None:
-        try:
-            on_summary("webhook registration response (redacted):")
-            on_summary(json.dumps(redacted, indent=2))
-        except Exception:
-            pass
-    if not has_secret:
-        return False
-    try:
-        from hermes_cli.config import save_env_value  # type: ignore
-    except ImportError:
-        return False
-    try:
-        save_env_value(
-            "PHOTON_WEBHOOK_SECRET",
-            webhook_data.get("signingSecret") or webhook_data.get("secret") or "",
-        )
-    except Exception:
-        return False
-    if on_summary is not None:
-        try:
-            from hermes_constants import get_hermes_home  # type: ignore
-            env_path = Path(get_hermes_home()) / ".env"
-        except Exception:
-            env_path = Path(os.path.expanduser("~/.hermes")) / ".env"
-        try:
-            on_summary(f"signing key saved to {env_path}")
-            on_summary("(Photon only returns this once — keep the file safe)")
-        except Exception:
-            pass
-    return True
-
-
-def list_webhooks(project_id: str, project_secret: str) -> list:
-    if httpx is None:
-        raise RuntimeError("httpx is required for Photon webhook listing")
-    url = f"{_spectrum_host()}/projects/{project_id}/webhooks/"
-    resp = httpx.get(url, auth=(project_id, project_secret), timeout=30.0)
-    resp.raise_for_status()
-    data = resp.json() or {}
-    return data.get("data") or []
-
-
-def delete_webhook(
-    project_id: str, project_secret: str, *, webhook_id: str,
-) -> None:
-    if httpx is None:
-        raise RuntimeError("httpx is required for Photon webhook deletion")
-    url = f"{_spectrum_host()}/projects/{project_id}/webhooks/{webhook_id}"
-    resp = httpx.delete(url, auth=(project_id, project_secret), timeout=30.0)
-    if resp.status_code not in (200, 204, 404):
-        resp.raise_for_status()

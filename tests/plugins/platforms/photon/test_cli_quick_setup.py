@@ -1,4 +1,4 @@
-"""Tests for Photon quick-setup reconciliation helpers."""
+"""Tests for Photon quick-setup compatibility and CLI boundaries."""
 from __future__ import annotations
 
 import argparse
@@ -10,280 +10,154 @@ import pytest
 from plugins.platforms.photon import cli as photon_cli
 
 
-def _ctx(tmp_path: Path, webhook_url: str) -> photon_cli._PhotonSetupContext:
+def _ctx(tmp_path: Path) -> photon_cli._PhotonSetupContext:
     return photon_cli._PhotonSetupContext(
         args=argparse.Namespace(verbose=False),
         hermes_home=tmp_path,
         env_path=tmp_path / ".env",
-        project_name="Hermes Agent",
-        webhook_port=8788,
-        webhook_path="/photon/webhook",
+        project_name=photon_cli._FIXED_PROJECT_NAME,
         project_id="project-id",
         project_secret="project-secret",
-        webhook_url=webhook_url,
     )
 
 
-def _public_health_failure(
-    ctx: photon_cli._PhotonSetupContext,
-    *,
-    step: str,
-) -> photon_cli._FailedInvariant:
-    return photon_cli._failed_invariant(
-        ctx,
-        step=step,
-        summary="public health failed",
-        expected="public health returns ok",
-        observed={"ok": False, "detail": "system DNS failed"},
-        evidence={"reason": "test"},
-        repair="retry",
-    )
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    photon_cli.register_cli(parser)
+    return parser
 
 
-def test_managed_public_health_failure_recycles_tunnel_once(
+def test_webhook_command_surface_is_removed() -> None:
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["webhook", "list"])
+
+    assert not hasattr(photon_cli, "photon_tunnel")
+    assert not hasattr(photon_cli, "_cmd_webhook")
+    assert not hasattr(photon_cli, "_ensure_current_webhook_registered")
+
+
+def test_primary_setup_reconciler_stays_inside_photon_boundary(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    ctx = _ctx(tmp_path, "https://old.trycloudflare.com/photon/webhook")
-    ctx.local_health = photon_cli._HealthResult(
-        True,
-        "http://127.0.0.1:8788/healthz",
-        "ok",
-        status=200,
-    )
-    wait_calls: list[str] = []
-    restart_calls: list[bool] = []
-    ensure_gateway_calls: list[str] = []
-    webhook_calls: list[str] = []
+    ctx = _ctx(tmp_path)
+    calls: list[str] = []
 
-    def fake_wait_public_health(
-        call_ctx: photon_cli._PhotonSetupContext,
-        *,
-        reason: str,
-    ) -> None:
-        wait_calls.append(reason)
-        if len(wait_calls) == 1:
-            raise _public_health_failure(call_ctx, step="public webhook health")
-        call_ctx.public_health = (True, "ok")
+    def record(name: str):
+        def _inner(*_args: Any, **_kwargs: Any) -> Any:
+            calls.append(name)
+            if name == "dashboard-auth":
+                return "dashboard-token"
+            return None
 
-    def fake_start(**kwargs: Any) -> photon_cli.photon_tunnel.TunnelStartResult:
-        assert kwargs["force_new"] is True
-        return photon_cli.photon_tunnel.TunnelStartResult(
-            success=True,
-            public_url="https://new.trycloudflare.com",
-            webhook_url="https://new.trycloudflare.com/photon/webhook",
-        )
+        return _inner
 
-    def fake_webhook_register(
-        call_ctx: photon_cli._PhotonSetupContext,
-    ) -> photon_cli._WebhookEnsureResult:
-        webhook_calls.append(call_ctx.webhook_url)
-        return photon_cli._WebhookEnsureResult(
-            hooks=[{"id": "new"}],
-            registered=True,
-            secret_changed=False,
-            public_url_changed=True,
-        )
-
-    def fake_restart_if_changed(
-        call_ctx: photon_cli._PhotonSetupContext,
-        *,
-        reason: str,
-    ) -> None:
-        restart_calls.append(call_ctx.runtime_secrets_changed)
-        assert reason == "managed tunnel URL changed"
-        call_ctx.runtime_secrets_changed = False
-
-    monkeypatch.setattr(photon_cli, "_wait_for_public_health", fake_wait_public_health)
-    monkeypatch.setattr(photon_cli.photon_tunnel, "start", fake_start)
-    monkeypatch.setattr(photon_cli, "_ensure_current_webhook_registered", fake_webhook_register)
+    monkeypatch.setattr(photon_cli, "_ensure_dashboard_auth", record("dashboard-auth"))
     monkeypatch.setattr(
         photon_cli,
-        "_restart_gateway_if_runtime_secrets_changed",
-        fake_restart_if_changed,
+        "_ensure_fixed_spectrum_project",
+        record("fixed-spectrum-project"),
+    )
+    monkeypatch.setattr(photon_cli, "_ensure_operator_phone", record("operator-phone"))
+    monkeypatch.setattr(
+        photon_cli,
+        "_ensure_adapter_module_ready",
+        record("adapter-module-ready"),
     )
     monkeypatch.setattr(
         photon_cli,
-        "_ensure_gateway_local_runtime",
-        lambda call_ctx: ensure_gateway_calls.append(call_ctx.webhook_url),
+        "_ensure_photon_gateway_platform_enabled",
+        record("platform-enabled"),
     )
+    monkeypatch.setattr(photon_cli, "_report_gateway_handoff", record("gateway-handoff"))
 
-    photon_cli._wait_for_public_health_with_managed_repair(
-        ctx,
-        reason="post-webhook verification",
-    )
+    photon_cli._run_setup_reconciler(ctx)
 
-    assert ctx.webhook_url == "https://new.trycloudflare.com/photon/webhook"
-    assert ctx.public_health == (True, "ok")
-    assert webhook_calls == ["https://new.trycloudflare.com/photon/webhook"]
-    assert restart_calls == [True]
-    assert ensure_gateway_calls == ["https://new.trycloudflare.com/photon/webhook"]
-    assert wait_calls == [
-        "post-webhook verification",
-        (
-            "post-webhook verification; refreshed managed tunnel from "
-            "https://old.trycloudflare.com/photon/webhook"
-        ),
+    assert calls == [
+        "dashboard-auth",
+        "fixed-spectrum-project",
+        "operator-phone",
+        "adapter-module-ready",
+        "platform-enabled",
+        "gateway-handoff",
+    ]
+    assert ctx.runtime_secrets_changed is False
+
+
+def test_interactive_setup_runs_setup_without_existing_token_or_project(
+    monkeypatch: Any,
+) -> None:
+    captured: list[argparse.Namespace] = []
+
+    monkeypatch.setattr(photon_cli, "_interactive_setup_already_configured", lambda: False)
+    monkeypatch.setattr(photon_cli, "print_incomplete_setup_guidance", lambda: None)
+
+    def fake_cmd_setup(args: argparse.Namespace) -> int:
+        captured.append(args)
+        return 0
+
+    monkeypatch.setattr(photon_cli, "_cmd_setup", fake_cmd_setup)
+
+    photon_cli.interactive_setup()
+
+    assert len(captured) == 1
+    assert captured[0].phone is None
+    assert captured[0].no_browser is False
+
+
+def test_registered_platform_setup_fn_enters_interactive_setup(
+    monkeypatch: Any,
+) -> None:
+    from plugins.platforms.photon import adapter as photon_adapter
+
+    platforms: list[dict[str, Any]] = []
+    commands: list[dict[str, Any]] = []
+    captured: list[argparse.Namespace] = []
+
+    class FakePluginContext:
+        def register_platform(self, **kwargs: Any) -> None:
+            platforms.append(kwargs)
+
+        def register_cli_command(self, **kwargs: Any) -> None:
+            commands.append(kwargs)
+
+    monkeypatch.setattr(photon_cli, "_interactive_setup_already_configured", lambda: False)
+    monkeypatch.setattr(photon_cli, "print_incomplete_setup_guidance", lambda: None)
+
+    def fake_cmd_setup(args: argparse.Namespace) -> int:
+        captured.append(args)
+        return 0
+
+    monkeypatch.setattr(photon_cli, "_cmd_setup", fake_cmd_setup)
+
+    photon_adapter.register(FakePluginContext())
+    platforms[0]["setup_fn"]()
+
+    assert platforms[0]["name"] == "photon"
+    assert commands[0]["name"] == "photon"
+    assert len(captured) == 1
+    assert captured[0].phone is None
+
+
+def test_photon_cli_does_not_import_gateway_lifecycle_internals() -> None:
+    source = Path(photon_cli.__file__).read_text(encoding="utf-8")
+    forbidden = [
+        "from hermes_cli import gateway",
+        "gateway_cli.",
+        "from gateway.config",
+        "load_gateway_config",
+        "from gateway import status",
+        "from gateway.status import",
+        "_get_runtime_status_path",
+        "_run_systemctl",
+        "launchd_restart",
+        "systemd_restart",
+        "launchd_start",
+        "systemd_start",
+        "gateway_windows",
+        "is_gateway_running",
+        "read_runtime_status",
     ]
 
-
-def test_managed_dns_failure_recycles_tunnel_once(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    ctx = _ctx(tmp_path, "https://old.trycloudflare.com/photon/webhook")
-    ctx.local_health = photon_cli._HealthResult(
-        True,
-        "http://127.0.0.1:8788/healthz",
-        "ok",
-        status=200,
-    )
-    failure = _public_health_failure(ctx, step="public webhook DNS")
-    wait_calls: list[str] = []
-    restart_calls: list[bool] = []
-    ensure_gateway_calls: list[str] = []
-    webhook_calls: list[str] = []
-
-    def fake_wait_public_health(
-        call_ctx: photon_cli._PhotonSetupContext,
-        *,
-        reason: str,
-    ) -> None:
-        wait_calls.append(reason)
-        if len(wait_calls) == 1:
-            raise failure
-        call_ctx.public_health = (True, "ok")
-
-    def fake_start(**kwargs: Any) -> photon_cli.photon_tunnel.TunnelStartResult:
-        assert kwargs["force_new"] is True
-        return photon_cli.photon_tunnel.TunnelStartResult(
-            success=True,
-            public_url="https://new.trycloudflare.com",
-            webhook_url="https://new.trycloudflare.com/photon/webhook",
-        )
-
-    def fake_webhook_register(
-        call_ctx: photon_cli._PhotonSetupContext,
-    ) -> photon_cli._WebhookEnsureResult:
-        webhook_calls.append(call_ctx.webhook_url)
-        return photon_cli._WebhookEnsureResult(
-            hooks=[{"id": "new"}],
-            registered=True,
-            secret_changed=False,
-            public_url_changed=True,
-        )
-
-    def fake_restart_if_changed(
-        call_ctx: photon_cli._PhotonSetupContext,
-        *,
-        reason: str,
-    ) -> None:
-        restart_calls.append(call_ctx.runtime_secrets_changed)
-        assert reason == "managed tunnel URL changed"
-        call_ctx.runtime_secrets_changed = False
-
-    monkeypatch.setattr(photon_cli, "_wait_for_public_health", fake_wait_public_health)
-    monkeypatch.setattr(photon_cli.photon_tunnel, "start", fake_start)
-    monkeypatch.setattr(photon_cli, "_ensure_current_webhook_registered", fake_webhook_register)
-    monkeypatch.setattr(
-        photon_cli,
-        "_restart_gateway_if_runtime_secrets_changed",
-        fake_restart_if_changed,
-    )
-    monkeypatch.setattr(
-        photon_cli,
-        "_ensure_gateway_local_runtime",
-        lambda call_ctx: ensure_gateway_calls.append(call_ctx.webhook_url),
-    )
-
-    photon_cli._wait_for_public_health_with_managed_repair(
-        ctx,
-        reason="post-webhook verification",
-    )
-
-    assert ctx.webhook_url == "https://new.trycloudflare.com/photon/webhook"
-    assert ctx.public_health == (True, "ok")
-    assert webhook_calls == ["https://new.trycloudflare.com/photon/webhook"]
-    assert restart_calls == [True]
-    assert ensure_gateway_calls == ["https://new.trycloudflare.com/photon/webhook"]
-    assert wait_calls == [
-        "post-webhook verification",
-        (
-            "post-webhook verification; refreshed managed tunnel from "
-            "https://old.trycloudflare.com/photon/webhook"
-        ),
-    ]
-
-
-def test_user_owned_public_health_failure_does_not_recycle_tunnel(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    ctx = _ctx(tmp_path, "https://example.com/photon/webhook")
-    ctx.local_health = photon_cli._HealthResult(
-        True,
-        "http://127.0.0.1:8788/healthz",
-        "ok",
-        status=200,
-    )
-    failure = _public_health_failure(ctx, step="public webhook health")
-
-    def fake_wait_public_health(
-        _call_ctx: photon_cli._PhotonSetupContext,
-        *,
-        reason: str,
-    ) -> None:
-        assert reason == "user-owned URL"
-        raise failure
-
-    monkeypatch.setattr(photon_cli, "_wait_for_public_health", fake_wait_public_health)
-    monkeypatch.setattr(
-        photon_cli.photon_tunnel,
-        "start",
-        lambda **_kwargs: pytest.fail("user-owned URLs must not recycle managed tunnels"),
-    )
-
-    with pytest.raises(photon_cli._FailedInvariant) as raised:
-        photon_cli._wait_for_public_health_with_managed_repair(
-            ctx,
-            reason="user-owned URL",
-        )
-
-    assert raised.value is failure
-
-
-def test_unowned_photon_sidecar_port_failure_prints_kill_command(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    ctx = _ctx(tmp_path, "https://example.com/photon/webhook")
-    owner = {
-        "present": True,
-        "port": 8789,
-        "command": "node",
-        "pid": "17980",
-        "user": "patrickruan",
-        "ppid": "17978",
-        "full_command": (
-            "/Users/patrickruan/.local/node/bin/node "
-            "/old/hermes/plugins/platforms/photon/sidecar/index.mjs"
-        ),
-        "hermes_home": "",
-        "photon_sidecar_port": "8789",
-        "is_photon_sidecar": True,
-    }
-
-    monkeypatch.setattr(photon_cli, "_sidecar_port", lambda: 8789)
-    monkeypatch.setattr(photon_cli, "_sidecar_port_owner", lambda _port: owner)
-
-    with pytest.raises(photon_cli._FailedInvariant) as raised:
-        photon_cli._ensure_sidecar_port_available(ctx)
-
-    failure = raised.value
-    assert failure.summary == (
-        "Photon sidecar port is already owned by an unowned Photon sidecar"
-    )
-    assert "kill 17980" in failure.repair
-    assert "kill -9 17980" in failure.repair
-    assert "lsof -nP -iTCP:8789 -sTCP:LISTEN" in failure.repair
-    assert "stop pid" not in failure.repair
+    for needle in forbidden:
+        assert needle not in source
