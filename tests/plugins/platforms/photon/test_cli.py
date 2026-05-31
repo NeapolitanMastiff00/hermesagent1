@@ -653,6 +653,7 @@ def test_registered_platform_setup_fn_enters_interactive_setup(
     platforms[0]["setup_fn"]()
 
     assert platforms[0]["name"] == "photon"
+    assert platforms[0]["label"] == "iMessage (via Photon)"
     assert platforms[0]["setup_fn"] is photon_cli.interactive_setup
     assert commands[0]["name"] == "photon"
     assert commands[0]["setup_fn"] is photon_cli.register_cli

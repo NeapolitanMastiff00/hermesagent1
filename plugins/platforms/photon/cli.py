@@ -31,7 +31,7 @@ from . import auth as photon_auth
 from . import phone_management
 
 _ADAPTER_WORKER_DIR = Path(__file__).parent / "adapter_worker"
-_MIN_SPECTRUM_TS_VERSION = (1, 7, 2)
+_MIN_SPECTRUM_TS_VERSION = (1, 17, 1)
 _FIXED_PROJECT_NAME = "hermes-agent"
 _PHONE_FORMAT = "+<country-code><number>"
 _PHONE_ARG_PLACEHOLDER = f"'{_PHONE_FORMAT}'"
