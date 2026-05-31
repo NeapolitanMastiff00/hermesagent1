@@ -2689,6 +2689,128 @@ def test_session_info_includes_mcp_servers(monkeypatch):
     assert info["mcp_servers"] == fake_status
 
 
+def test_session_info_includes_account_limit_status(monkeypatch):
+    payload = {
+        "provider": "openai-codex",
+        "label": "Codex",
+        "credential_label": "main",
+        "level": "warn",
+        "windows": [{"label": "5h", "used_percent": 82, "remaining_percent": 18, "level": "warn"}],
+    }
+    monkeypatch.setattr(server, "_get_account_limit_status", lambda _agent: payload)
+
+    info = server._session_info(types.SimpleNamespace(tools=[], model="gpt-5.5"))
+
+    assert info["account_limits"] == payload
+
+
+def test_active_credential_label_fallback_requires_matching_token():
+    class _Pool:
+        def current(self):
+            return types.SimpleNamespace(label="reserve00", access_token="other-token")
+
+        def peek(self):
+            return types.SimpleNamespace(label="main", access_token="active-token")
+
+    agent = types.SimpleNamespace(api_key="active-token", _credential_pool=_Pool())
+
+    assert server._active_credential_label(agent) == "main"
+
+
+def test_get_account_limit_status_fetches_with_runtime_credential_and_caches(monkeypatch):
+    from datetime import datetime, timezone
+
+    from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
+
+    calls = []
+
+    def fake_fetch(provider, *, base_url=None, api_key=None, timeout=None):
+        calls.append({"api_key": api_key, "base_url": base_url, "provider": provider, "timeout": timeout})
+        return AccountUsageSnapshot(
+            provider="openai-codex",
+            source="usage_api",
+            fetched_at=datetime.now(timezone.utc),
+            windows=(AccountUsageWindow(label="Session", used_percent=81),),
+        )
+
+    monkeypatch.setattr("agent.account_usage.fetch_account_usage", fake_fetch)
+    server._ACCOUNT_LIMIT_CACHE.clear()
+
+    class _Pool:
+        def current(self):
+            return types.SimpleNamespace(label="main", access_token="dummy")
+
+        def peek(self):
+            return None
+
+    agent = types.SimpleNamespace(
+        api_key="dummy",
+        base_url="https://chatgpt.com/backend-api/codex",
+        provider="openai-codex",
+        _credential_pool=_Pool(),
+    )
+
+    first = server._get_account_limit_status(agent)
+    second = server._get_account_limit_status(agent)
+
+    assert first == second
+    assert first["label"] == "Codex"
+    assert first["credential_label"] == "main"
+    assert first["windows"][0]["label"] == "5h"
+    assert len(calls) == 1
+    assert calls[0] == {
+        "api_key": "dummy",
+        "base_url": "https://chatgpt.com/backend-api/codex",
+        "provider": "openai-codex",
+        "timeout": server._ACCOUNT_LIMIT_FETCH_TIMEOUT_SECONDS,
+    }
+
+
+def test_get_account_limit_status_uses_short_retry_ttl_for_missing_payload(monkeypatch):
+    calls = []
+    now = [1_000.0]
+
+    def fake_fetch(provider, *, base_url=None, api_key=None, timeout=None):
+        calls.append(provider)
+        return None
+
+    monkeypatch.setattr("agent.account_usage.fetch_account_usage", fake_fetch)
+    monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
+    server._ACCOUNT_LIMIT_CACHE.clear()
+
+    class _Pool:
+        def current(self):
+            return types.SimpleNamespace(label="main", access_token="dummy")
+
+        def peek(self):
+            return None
+
+    agent = types.SimpleNamespace(
+        api_key="dummy",
+        base_url="https://chatgpt.com/backend-api/codex",
+        provider="openai-codex",
+        _credential_pool=_Pool(),
+    )
+
+    try:
+        assert server._get_account_limit_status(agent) is None
+        key = server._account_limit_cache_key(agent)
+        expires_at, payload = server._ACCOUNT_LIMIT_CACHE[key]
+        assert payload is None
+        assert expires_at == now[0] + server._ACCOUNT_LIMIT_CACHE_RETRY_SECONDS
+        assert len(calls) == 1
+
+        now[0] += server._ACCOUNT_LIMIT_CACHE_RETRY_SECONDS - 1
+        assert server._get_account_limit_status(agent) is None
+        assert len(calls) == 1
+
+        now[0] += 2
+        assert server._get_account_limit_status(agent) is None
+        assert len(calls) == 2
+    finally:
+        server._ACCOUNT_LIMIT_CACHE.clear()
+
+
 # ---------------------------------------------------------------------------
 # History-mutating commands must reject while session.running is True.
 # Without these guards, prompt.submit's post-run history write either
