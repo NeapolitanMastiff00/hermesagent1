@@ -510,3 +510,25 @@ gateway:
     fallback: _文字回覆：傳送 `/approve`、`/always` 或 `/cancel`。_
     cancelled: 🟡 /{command} 已取消。對話未改變。
     always_note: 'ℹ️ 未來的 /clear、/new、/reset 和 /undo 將不再確認。如需重新啟用，在 config.yaml 中設定 `approvals.destructive_slash_confirm: true`。'
+approval_delegation:
+  waiting_for_admin: '⏳ 操作需管理員審批，已通知管理員，請稍候…
+
+    > {desc}'
+  approval_request: '🔐 審批委派 — 危險命令需管理員批准
+
+    發起人: {user} (來自{platform})
+
+    原因: {desc}
+
+    ```
+
+    {cmd}
+
+    ```
+
+    回覆 /approve 批准 | /deny 拒絕'
+  no_admin_reachable: ⚠️ 無法聯繫到管理員，審批請求將在你的會話中繼續。
+  approval_expired: 該審批請求已過期。
+  admin_approved: ✅ 管理員已批准該操作，正在執行...
+  admin_denied: ❌ 管理員已拒絕該操作。
+  denied_request: 已拒絕審批請求。

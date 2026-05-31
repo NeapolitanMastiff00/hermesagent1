@@ -526,3 +526,25 @@ gateway:
     cancelled: 🟡 /{command} скасовано. Розмову не змінено.
     always_note: 'ℹ️ Майбутні /clear, /new, /reset та /undo виконуватимуться без підтвердження. Повторно увімкніть через `approvals.destructive_slash_confirm:
       true` у config.yaml.'
+approval_delegation:
+  waiting_for_admin: '⏳ Approval required. Notifying admin...
+
+    > {desc}'
+  approval_request: '🔐 Approval Delegation — Dangerous command requires admin approval
+
+    User: {user} (from {platform})
+
+    Reason: {desc}
+
+    ```
+
+    {cmd}
+
+    ```
+
+    Reply /approve to approve | /deny to reject'
+  no_admin_reachable: ⚠️ Could not reach admin. Approval request will continue in your session.
+  approval_expired: This approval request has expired.
+  admin_approved: ✅ Admin approved. Executing...
+  admin_denied: ❌ Admin denied the operation.
+  denied_request: Approval request denied.

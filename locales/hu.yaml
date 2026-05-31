@@ -532,3 +532,25 @@ gateway:
     cancelled: 🟡 /{command} visszavonva. A beszélgetés nem változott.
     always_note: 'ℹ️ A jövőbeli /clear, /new, /reset és /undo megerősítés nélkül fut. Engedélyezze újra a `approvals.destructive_slash_confirm:
       true` beállítással a config.yaml fájlban.'
+approval_delegation:
+  waiting_for_admin: '⏳ Approval required. Notifying admin...
+
+    > {desc}'
+  approval_request: '🔐 Approval Delegation — Dangerous command requires admin approval
+
+    User: {user} (from {platform})
+
+    Reason: {desc}
+
+    ```
+
+    {cmd}
+
+    ```
+
+    Reply /approve to approve | /deny to reject'
+  no_admin_reachable: ⚠️ Could not reach admin. Approval request will continue in your session.
+  approval_expired: This approval request has expired.
+  admin_approved: ✅ Admin approved. Executing...
+  admin_denied: ❌ Admin denied the operation.
+  denied_request: Approval request denied.

@@ -529,3 +529,25 @@ gateway:
     cancelled: 🟡 /{command} iptal edildi. Konusma degismedi.
     always_note: 'ℹ️ Gelecekteki /clear, /new, /reset ve /undo onay olmadan calisacaktir. config.yaml''da `approvals.destructive_slash_confirm:
       true` ile yeniden etkinlestirin.'
+approval_delegation:
+  waiting_for_admin: '⏳ Approval required. Notifying admin...
+
+    > {desc}'
+  approval_request: '🔐 Approval Delegation — Dangerous command requires admin approval
+
+    User: {user} (from {platform})
+
+    Reason: {desc}
+
+    ```
+
+    {cmd}
+
+    ```
+
+    Reply /approve to approve | /deny to reject'
+  no_admin_reachable: ⚠️ Could not reach admin. Approval request will continue in your session.
+  approval_expired: This approval request has expired.
+  admin_approved: ✅ Admin approved. Executing...
+  admin_denied: ❌ Admin denied the operation.
+  denied_request: Approval request denied.
