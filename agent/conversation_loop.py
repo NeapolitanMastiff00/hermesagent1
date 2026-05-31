@@ -2689,6 +2689,33 @@ def run_conversation(
                     FailoverReason.rate_limit,
                     FailoverReason.billing,
                 }
+                if agent._is_usage_limit_reached_error(api_error):
+                    # OpenAI/Codex-style account usage limits include an
+                    # explicit reset window in the payload. Retrying three
+                    # times cannot succeed before that reset, so surface the
+                    # actionable message immediately instead of wasting calls.
+                    agent._flush_status_buffer()
+                    _final_summary = agent._summarize_api_error(api_error)
+                    agent._emit_status(f"❌ API usage limit reached — {_final_summary}")
+                    logger.error(
+                        "%sAPI usage limit reached. %s | provider=%s model=%s msgs=%s tokens=~%s",
+                        agent.log_prefix, _final_summary,
+                        _provider, _model, len(api_messages), f"{approx_tokens:,}",
+                    )
+                    if api_kwargs is not None:
+                        agent._dump_api_request_debug(
+                            api_kwargs, reason="usage_limit_reached", error=api_error,
+                        )
+                    agent._persist_session(messages, conversation_history)
+                    return {
+                        "final_response": f"API usage limit reached: {_final_summary}",
+                        "messages": messages,
+                        "api_calls": api_call_count,
+                        "completed": False,
+                        "failed": True,
+                        "error": _final_summary,
+                    }
+
                 if is_rate_limited and agent._fallback_index < len(agent._fallback_chain):
                     # Don't eagerly fallback if credential pool rotation may
                     # still recover.  See _pool_may_recover_from_rate_limit

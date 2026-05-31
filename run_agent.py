@@ -1646,6 +1646,21 @@ class AIAgent:
         return False
 
     @staticmethod
+    def _is_usage_limit_reached_error(error: Exception) -> bool:
+        """Return True for provider account usage-limit 429 payloads.
+
+        These are not transient rate limits. The provider is explicitly
+        reporting a reset window, so retrying immediately only burns attempts
+        and delays the useful user-facing explanation.
+        """
+        body = getattr(error, "body", None)
+        if not isinstance(body, dict):
+            return False
+        nested_error = body.get("error")
+        err_obj = nested_error if isinstance(nested_error, dict) else body
+        return err_obj.get("type") == "usage_limit_reached"
+
+    @staticmethod
     def _summarize_api_error(error: Exception) -> str:
         """Extract a human-readable one-liner from an API error.
 
@@ -1680,11 +1695,30 @@ class AIAgent:
         # JSON body errors from OpenAI/Anthropic SDKs
         body = getattr(error, "body", None)
         if isinstance(body, dict):
-            msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
+            nested_error = body.get("error")
+            err_obj = nested_error if isinstance(nested_error, dict) else body
+            msg = err_obj.get("message") if isinstance(err_obj, dict) else body.get("message")
             if msg:
                 status_code = getattr(error, "status_code", None)
                 prefix = f"HTTP {status_code}: " if status_code else ""
-                return f"{prefix}{msg[:300]}"
+                details = []
+                if err_obj.get("type") == "usage_limit_reached":
+                    resets_in = err_obj.get("resets_in_seconds")
+                    if isinstance(resets_in, (int, float)) and resets_in > 0:
+                        seconds = int(resets_in)
+                        hours, rem = divmod(seconds, 3600)
+                        minutes, _ = divmod(rem, 60)
+                        details.append(
+                            f"resets_in_seconds={seconds}; reset_hhmm={hours:02d}:{minutes:02d}"
+                        )
+                    resets_at = err_obj.get("resets_at")
+                    if resets_at:
+                        details.append(f"resets_at={resets_at}")
+                    plan_type = err_obj.get("plan_type")
+                    if plan_type:
+                        details.append(f"plan={plan_type}")
+                suffix = f" ({'; '.join(details)})" if details else ""
+                return f"{prefix}{msg[:300]}{suffix}"
 
         # Fallback: truncate the raw string but give more room than 200 chars
         status_code = getattr(error, "status_code", None)

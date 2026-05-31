@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -615,6 +616,74 @@ def _send_media_via_adapter(
             logger.warning("Job '%s': failed to send media %s: %s", job.get("id", "?"), media_path, e)
 
 
+_EDITABLE_MARKER = "[HERMES_EDITABLE]"
+_EDITABLE_MARKER_PREFIX = "[HERMES_EDITABLE"
+
+
+def _parse_editable_delivery(content: str) -> tuple[bool, str]:
+    """Return (editable, cleaned_content) for cron output."""
+    editable, payload, _options = _parse_editable_delivery_with_options(content)
+    return editable, payload
+
+
+def _parse_editable_delivery_with_options(content: str) -> tuple[bool, str, dict[str, str]]:
+    """Return (editable, cleaned_content, options) for cron output.
+
+    Cron/no-agent output may reach delivery either as raw script stdout or as a
+    saved-output Markdown body with a cron header before the script stdout. Treat
+    ``[HERMES_EDITABLE]`` and ``[HERMES_EDITABLE key=value]`` as control metadata
+    in both positions, but only accept an interior marker when it follows a
+    cron-style ``---`` separator.
+    """
+    if not isinstance(content, str):
+        return False, content, {}
+
+    def strip_leading_newline(value: str) -> str:
+        if value.startswith("\r\n"):
+            return value[2:]
+        if value.startswith("\n"):
+            return value[1:]
+        return value
+
+    def consume_marker(value: str) -> tuple[dict[str, str], str] | None:
+        if value.startswith(_EDITABLE_MARKER):
+            return {}, value[len(_EDITABLE_MARKER):]
+        if not value.startswith(_EDITABLE_MARKER_PREFIX):
+            return None
+        close = value.find("]")
+        if close == -1:
+            return None
+        raw_options = value[len(_EDITABLE_MARKER_PREFIX):close].strip()
+        options: dict[str, str] = {}
+        if raw_options:
+            for token in shlex.split(raw_options):
+                if "=" in token:
+                    key, option_value = token.split("=", 1)
+                    if key:
+                        options[key] = option_value
+        return options, value[close + 1:]
+
+    stripped = content.lstrip()
+    consumed = consume_marker(stripped)
+    if consumed is not None:
+        options, rest = consumed
+        return True, strip_leading_newline(rest), options
+
+    marker_index = content.find(_EDITABLE_MARKER_PREFIX)
+    if marker_index == -1:
+        return False, content, {}
+
+    before = content[:marker_index]
+    if "\n---\n" not in before and "\r\n---\r\n" not in before:
+        return False, content, {}
+
+    consumed = consume_marker(content[marker_index:])
+    if consumed is None:
+        return False, content, {}
+    options, rest = consumed
+    return True, strip_leading_newline(rest), options
+
+
 def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Optional[str]:
     """
     Deliver job output to the configured target(s) (origin chat, specific platform, etc.).
@@ -647,7 +716,9 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
     except Exception:
         pass
 
-    if wrap_response:
+    editable_delivery, content, editable_options = _parse_editable_delivery_with_options(content)
+
+    if wrap_response and not editable_delivery:
         task_name = job.get("name", job["id"])
         job_id = job.get("id", "")
         delivery_content = (
@@ -723,38 +794,107 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
                 adapter_ok = True
                 if text_to_send:
                     from agent.async_utils import safe_schedule_threadsafe
-                    future = safe_schedule_threadsafe(
-                        runtime_adapter.send(chat_id, text_to_send, metadata=send_metadata),
-                        loop,
-                    )
-                    if future is None:
-                        adapter_ok = False
+                    if editable_delivery and not media_files and hasattr(runtime_adapter, "edit_message"):
+                        from gateway import editable_messages as editable_state
+
+                        owner_kind = "cron_job"
+                        owner_id = str(job.get("id", "unknown"))
+                        phase_key = (editable_options or {}).get("phase")
+                        if phase_key:
+                            owner_id = f"{owner_id}::phase::{phase_key}"
+                        state_row = editable_state.get(owner_kind, owner_id, platform_name, str(chat_id), str(thread_id) if thread_id else None)
+                        if state_row and state_row.get("state") in {"failed", "fallback"}:
+                            logger.info("Job '%s': editable state is %s; using append-only fallback", job["id"], state_row.get("state"))
+                            state_row = None
+                        message_id = state_row.get("message_id") if state_row else None
+                        edit_chat_id = str(thread_id or chat_id)
+                        send_result = None
+                        if message_id:
+                            future = safe_schedule_threadsafe(
+                                runtime_adapter.edit_message(edit_chat_id, str(message_id), text_to_send),
+                                loop,
+                            )
+                            if future is None:
+                                adapter_ok = False
+                            else:
+                                try:
+                                    send_result = future.result(timeout=60)
+                                except TimeoutError:
+                                    future.cancel()
+                                    raise
+                                if send_result and getattr(send_result, "success", False):
+                                    editable_state.mark_tick(owner_kind, owner_id, platform_name, str(chat_id), str(thread_id) if thread_id else None, text_to_send)
+                                    logger.info("Job '%s': edited existing cron message %s", job["id"], message_id)
+                                else:
+                                    err = getattr(send_result, "error", "unknown") if send_result else "unknown"
+                                    editable_state.mark_error(owner_kind, owner_id, platform_name, str(chat_id), str(thread_id) if thread_id else None, err, state="fallback")
+                                    logger.warning(
+                                        "Job '%s': editable cron update failed for message %s (%s); sending replacement",
+                                        job["id"], message_id, err,
+                                    )
+                                    message_id = None
+                        if adapter_ok and not message_id:
+                            future = safe_schedule_threadsafe(
+                                runtime_adapter.send(chat_id, text_to_send, metadata=send_metadata),
+                                loop,
+                            )
+                            if future is None:
+                                adapter_ok = False
+                            else:
+                                try:
+                                    send_result = future.result(timeout=60)
+                                except TimeoutError:
+                                    future.cancel()
+                                    raise
+                                if send_result and getattr(send_result, "success", False):
+                                    message_id = getattr(send_result, "message_id", None)
+                                    if message_id:
+                                        editable_state.upsert(
+                                            owner_kind=owner_kind,
+                                            owner_id=owner_id,
+                                            platform=platform_name,
+                                            chat_id=str(chat_id),
+                                            thread_id=str(thread_id) if thread_id else None,
+                                            message_id=str(message_id),
+                                            state="active",
+                                            content=text_to_send,
+                                            payload={"job_name": job.get("name"), "deliver": job.get("deliver")},
+                                        )
+                                else:
+                                    adapter_ok = False
                     else:
-                        try:
-                            send_result = future.result(timeout=60)
-                        except TimeoutError:
-                            future.cancel()
-                            raise
-                        if send_result and not getattr(send_result, "success", True):
-                            err = getattr(send_result, "error", "unknown")
-                            logger.warning(
-                                "Job '%s': live adapter send to %s:%s failed (%s), falling back to standalone",
-                                job["id"], platform_name, chat_id, err,
-                            )
-                            adapter_ok = False  # fall through to standalone path
-                        elif (
-                            send_result
-                            and thread_id
-                            and getattr(send_result, "raw_response", None)
-                            and send_result.raw_response.get("thread_fallback")
-                        ):
-                            requested_thread_id = send_result.raw_response.get("requested_thread_id") or thread_id
-                            msg = (
-                                f"configured thread_id {requested_thread_id} for "
-                                f"{platform_name}:{chat_id} was not found; delivered without thread_id"
-                            )
-                            logger.warning("Job '%s': %s", job["id"], msg)
-                            delivery_errors.append(msg)
+                        future = safe_schedule_threadsafe(
+                            runtime_adapter.send(chat_id, text_to_send, metadata=send_metadata),
+                            loop,
+                        )
+                        if future is None:
+                            adapter_ok = False
+                        else:
+                            try:
+                                send_result = future.result(timeout=60)
+                            except TimeoutError:
+                                future.cancel()
+                                raise
+                            if send_result and not getattr(send_result, "success", True):
+                                err = getattr(send_result, "error", "unknown")
+                                logger.warning(
+                                    "Job '%s': live adapter send to %s:%s failed (%s), falling back to standalone",
+                                    job["id"], platform_name, chat_id, err,
+                                )
+                                adapter_ok = False  # fall through to standalone path
+                            elif (
+                                send_result
+                                and thread_id
+                                and getattr(send_result, "raw_response", None)
+                                and send_result.raw_response.get("thread_fallback")
+                            ):
+                                requested_thread_id = send_result.raw_response.get("requested_thread_id") or thread_id
+                                msg = (
+                                    f"configured thread_id {requested_thread_id} for "
+                                    f"{platform_name}:{chat_id} was not found; delivered without thread_id"
+                                )
+                                logger.warning("Job '%s': %s", job["id"], msg)
+                                delivery_errors.append(msg)
 
                 # Send extracted media files as native attachments via the live adapter
                 if adapter_ok and media_files:
@@ -1109,7 +1249,26 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
     elif isinstance(skills, str):
         skills = [skills]
 
-    skill_names = [str(name).strip() for name in skills if str(name).strip()]
+    # Profile-level cron defaults let scheduled agents inherit durable runtime
+    # lessons without enabling full memory injection. Cron deliberately runs
+    # with skip_memory=True (see AIAgent construction below), so operators need
+    # a safe, explicit way to attach reusable context to every agent-backed job.
+    try:
+        cron_cfg = (load_config() or {}).get("cron", {})
+    except Exception:
+        cron_cfg = {}
+    default_skills = cron_cfg.get("default_skills") or []
+    if isinstance(default_skills, str):
+        default_skills = [default_skills]
+
+    skill_names = []
+    seen_skill_names = set()
+    for raw_name in list(default_skills) + list(skills):
+        name = str(raw_name).strip()
+        if not name or name in seen_skill_names:
+            continue
+        skill_names.append(name)
+        seen_skill_names.add(name)
     if not skill_names:
         return _scan_assembled_cron_prompt(prompt, job, has_skills=False)
 
