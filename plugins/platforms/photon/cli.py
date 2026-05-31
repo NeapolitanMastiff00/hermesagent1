@@ -6,7 +6,6 @@ Subcommands:
 
     login              run the device-code OAuth flow
     setup              reconcile Photon setup for the fixed hermes-agent project
-    quick-setup        compatibility alias for fixed-project setup
     allow-phone        authorize another E.164 sender for Photon gateway use
     status             show Photon setup/runtime invariant state
     reset              clear local Photon state, or --all to clear auth too
@@ -21,7 +20,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -30,9 +28,7 @@ from hermes_constants import get_hermes_home
 
 from . import auth as photon_auth
 
-# Keep the existing directory name to avoid npm/package churn; it now contains
-# the private Spectrum adapter module used by adapter.py.
-_ADAPTER_MODULE_DIR = Path(__file__).parent / "sidecar"
+_ADAPTER_WORKER_DIR = Path(__file__).parent / "adapter_worker"
 _MIN_SPECTRUM_TS_VERSION = (1, 7, 2)
 _FIXED_PROJECT_NAME = "hermes-agent"
 _PHONE_FORMAT = "+<country-code><number>"
@@ -57,13 +53,6 @@ _PHOTON_ALL_RESET_ENV_KEYS = (
 
 
 @dataclass
-class _SetupOutcome:
-    project_name: str = _FIXED_PROJECT_NAME
-    operator_phone: Optional[str] = None
-    assigned_phone_number: Optional[str] = None
-
-
-@dataclass
 class _PhotonSetupContext:
     args: argparse.Namespace
     hermes_home: Path
@@ -71,6 +60,8 @@ class _PhotonSetupContext:
     project_name: str
     project_id: str = ""
     project_secret: str = ""
+    dashboard_token: str = ""
+    dashboard_project_id: str = ""
     dashboard_project_name: str = ""
     operator_phone: Optional[str] = None
     assigned_phone_number: Optional[str] = None
@@ -85,15 +76,8 @@ class _PhotonSetupContext:
             args=args,
             hermes_home=hermes_home,
             env_path=photon_auth._env_path(),
-            project_name=_setup_project_name(args),
+            project_name=_FIXED_PROJECT_NAME,
             verbose=bool(getattr(args, "verbose", False)),
-        )
-
-    def outcome(self) -> _SetupOutcome:
-        return _SetupOutcome(
-            project_name=self.dashboard_project_name or self.project_name,
-            operator_phone=self.operator_phone,
-            assigned_phone_number=self.assigned_phone_number,
         )
 
 
@@ -124,7 +108,11 @@ class _FailedInvariant(RuntimeError):
 
 def register_cli(parser: argparse.ArgumentParser) -> None:
     """Wire up `hermes photon ...` subcommands."""
-    subs = parser.add_subparsers(dest="photon_command", required=False)
+    subs = parser.add_subparsers(
+        dest="photon_command",
+        required=False,
+        metavar="command",
+    )
 
     p_login = subs.add_parser("login", help="Authenticate with Photon (device flow)")
     p_login.add_argument("--no-browser", action="store_true",
@@ -142,24 +130,8 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     p_setup.add_argument("--email", default=None)
     p_setup.add_argument("--no-browser", action="store_true")
     p_setup.add_argument("--skip-adapter-install", action="store_true",
-                         help="Skip `npm install` inside the adapter module directory")
+                         help="Skip `npm install` inside the adapter worker directory")
     p_setup.add_argument("-v", "--verbose", action="store_true",
-                         help="Stream existing gateway/Photon logs while setup waits")
-
-    p_quick = subs.add_parser(
-        "quick-setup",
-        help="Compatibility alias for `hermes photon setup <phone>`",
-    )
-    p_quick.add_argument("--project-name", default=None, help=argparse.SUPPRESS)
-    p_quick.add_argument("--phone", default=None, help=f"Your E.164 phone number (format: {_PHONE_FORMAT})")
-    p_quick.add_argument("--first-name", default=None)
-    p_quick.add_argument("--last-name", default=None)
-    p_quick.add_argument("--email", default=None)
-    p_quick.add_argument("--no-browser", action="store_true")
-    p_quick.add_argument("--new-project", action="store_true", help=argparse.SUPPRESS)
-    p_quick.add_argument("--skip-adapter-install", action="store_true",
-                         help="Skip `npm install` inside the adapter module directory")
-    p_quick.add_argument("-v", "--verbose", action="store_true",
                          help="Stream existing gateway/Photon logs while setup waits")
 
     p_allow = subs.add_parser(
@@ -175,19 +147,10 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="After confirmation, clear Photon auth state too",
     )
-    p_reset.add_argument(
-        "scope",
-        nargs="?",
-        choices=("all",),
-        metavar="all",
-        help="Compatibility alias for --all",
-    )
 
-    p_projects = subs.add_parser("projects", help="List or select Photon projects")
+    p_projects = subs.add_parser("projects", help="List Photon projects")
     project_subs = p_projects.add_subparsers(dest="photon_projects_command", required=True)
     project_subs.add_parser("list", help="List Photon dashboard projects")
-    p_project_select = project_subs.add_parser("select", help="Bind Hermes to an existing Photon project")
-    p_project_select.add_argument("project_id", help="Dashboard or Spectrum project id")
 
     parser.set_defaults(func=dispatch)
 
@@ -204,8 +167,6 @@ def dispatch(args: argparse.Namespace) -> int:
         return _cmd_login(args)
     if sub == "setup":
         return _cmd_setup(args)
-    if sub == "quick-setup":
-        return _cmd_quick_setup(args)
     if sub == "allow-phone":
         return _cmd_allow_phone(args)
     if sub == "status":
@@ -261,38 +222,12 @@ def _cmd_login(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_quick_setup(args: argparse.Namespace) -> int:
-    if getattr(args, "project_name", None):
-        print(
-            "quick-setup no longer accepts --project-name; Photon setup always "
-            f"uses the fixed dashboard project {_FIXED_PROJECT_NAME!r}.",
-            file=sys.stderr,
-        )
-        return 2
-    if getattr(args, "new_project", False):
-        print(
-            "quick-setup no longer accepts --new-project; Photon setup always "
-            f"resolves the fixed dashboard project {_FIXED_PROJECT_NAME!r}.",
-            file=sys.stderr,
-        )
-        return 2
-    print(
-        "Photon quick setup is now an alias for "
-        "`hermes photon setup <phone>`."
-    )
-    return _cmd_setup(args, compatibility_alias=True)
-
-
-def _cmd_setup(
-    args: argparse.Namespace,
-    *,
-    compatibility_alias: bool = False,
-) -> int:
-    title = "Photon quick setup" if compatibility_alias else "Photon setup"
+def _cmd_setup(args: argparse.Namespace) -> int:
+    title = "Photon setup"
     print(title)
     print("─" * len(title))
     ctx = _PhotonSetupContext.from_args(args)
-    _print_quick_setup_log_paths(ctx)
+    _print_setup_log_paths(ctx)
     _init_log_offsets(ctx)
 
     try:
@@ -333,10 +268,7 @@ def _cmd_setup(
 
 
 def _cmd_reset(args: argparse.Namespace) -> int:
-    reset_all = bool(
-        getattr(args, "all", False)
-        or getattr(args, "scope", None) == "all"
-    )
+    reset_all = bool(getattr(args, "all", False))
     hermes_home = Path(get_hermes_home())
     env_path = photon_auth._env_path()
     project_id, _project_secret = photon_auth.load_project_credentials()
@@ -405,9 +337,10 @@ def _clear_photon_env_keys(keys: tuple[str, ...]) -> None:
 
 def _run_setup_reconciler(ctx: _PhotonSetupContext) -> None:
     token = _ensure_dashboard_auth(ctx)
+    ctx.dashboard_token = token
     _ensure_fixed_spectrum_project(ctx, token)
     _ensure_operator_phone(ctx)
-    _ensure_adapter_module_ready(ctx)
+    _ensure_adapter_worker_ready(ctx)
     _ensure_photon_gateway_platform_enabled(ctx)
     ctx.runtime_secrets_changed = False
     _report_gateway_handoff(ctx)
@@ -438,7 +371,7 @@ def _ensure_dashboard_auth(ctx: _PhotonSetupContext) -> str:
                     expected="saved token can access Photon project APIs",
                     observed=f"{type(e).__name__}: {e}",
                     evidence={"dashboard_host": _dashboard_url().rstrip("/")},
-                    repair="check network access to Photon, then rerun quick-setup",
+                    repair="check network access to Photon, then rerun setup",
                 ) from e
         if token:
             return token
@@ -454,7 +387,7 @@ def _ensure_dashboard_auth(ctx: _PhotonSetupContext) -> str:
             expected="device login stores a dashboard API token",
             observed=f"login command exited with {rc}",
             evidence={"dashboard_host": _dashboard_url().rstrip("/")},
-            repair="complete `hermes photon login`, then rerun quick-setup",
+            repair="complete `hermes photon login`, then rerun setup",
         )
     token = photon_auth.load_photon_token()
     if not token:
@@ -551,6 +484,7 @@ def _ensure_fixed_spectrum_project(
     ctx.runtime_secrets_changed = ctx.runtime_secrets_changed or before != after
     ctx.project_id = project_id
     ctx.project_secret = project_secret
+    ctx.dashboard_project_id = str(project.get("dashboard_project_id") or "")
     ctx.dashboard_project_name = _FIXED_PROJECT_NAME
 
     try:
@@ -719,6 +653,7 @@ def _ensure_operator_phone(ctx: _PhotonSetupContext) -> None:
     if user:
         print("  ✓ existing Spectrum user reused for this phone")
     else:
+        _ensure_shared_imessage_available(ctx, phone)
         try:
             created_user = photon_auth.create_user(
                 ctx.project_id,
@@ -787,6 +722,46 @@ def _persist_operator_phone(ctx: _PhotonSetupContext) -> None:
     ctx.runtime_secrets_changed = ctx.runtime_secrets_changed or before != after
 
 
+def _ensure_shared_imessage_available(
+    ctx: _PhotonSetupContext,
+    phone: str,
+) -> None:
+    if not ctx.dashboard_token:
+        return
+    try:
+        available = photon_auth.check_phone_availability(ctx.dashboard_token, phone)
+    except photon_auth.PhotonDashboardAuthError as e:
+        _handle_dashboard_auth_error(e)
+        raise _failed_invariant(
+            ctx,
+            step="Spectrum user",
+            summary="could not check Photon shared iMessage availability",
+            expected="dashboard token can call phone availability preflight",
+            observed=str(e),
+            evidence={"dashboard_host": _dashboard_url().rstrip("/"), "phone": phone},
+            repair="rerun Photon login, then rerun setup",
+        ) from e
+    except Exception as e:
+        print(
+            "  shared iMessage availability precheck skipped: "
+            f"{_short_error(str(e))}"
+        )
+        return
+
+    if available is False:
+        raise _failed_invariant(
+            ctx,
+            step="Spectrum user",
+            summary="Photon has no shared iMessage number available for this phone",
+            expected="Photon reports shared iMessage availability before user creation",
+            observed={"phone": phone, "available": False},
+            evidence={"dashboard_host": _dashboard_url().rstrip("/")},
+            repair="try a different phone number or configure a dedicated Photon iMessage line",
+        )
+    if available is True:
+        print("  ✓ shared iMessage number available")
+
+
 def _lookup_project_user_by_phone(
     ctx: _PhotonSetupContext,
     phone: str,
@@ -826,16 +801,16 @@ def _require_project_user_by_phone(
                 "create_user_error": _format_exception_with_http_detail(cause),
                 "http_status": _http_status(cause),
             },
-            repair="verify the phone under the Photon project that matches this project id, then rerun quick-setup",
+            repair="verify the phone under the Photon project that matches this project id, then rerun setup",
         ) from e
 
     if user:
         return user
-        raise _failed_invariant(
-            ctx,
-            step="Spectrum user",
-            summary="phone exists, but not in the current Photon project",
-            expected="current PHOTON_PROJECT_ID user list contains the requested phone",
+    raise _failed_invariant(
+        ctx,
+        step="Spectrum user",
+        summary="phone exists, but not in the current Photon project",
+        expected="current PHOTON_PROJECT_ID user list contains the requested phone",
         observed={
             "project_id": ctx.project_id,
             "phone": phone,
@@ -847,56 +822,56 @@ def _require_project_user_by_phone(
     )
 
 
-def _ensure_adapter_module_ready(ctx: _PhotonSetupContext) -> None:
-    print("[adapter] Verifying Spectrum adapter module dependencies...")
+def _ensure_adapter_worker_ready(ctx: _PhotonSetupContext) -> None:
+    print("[adapter] Verifying Spectrum adapter worker dependencies...")
     node_bin = os.getenv("PHOTON_NODE_BIN") or "node"
     if not shutil.which(node_bin):
         raise _failed_invariant(
             ctx,
-            step="adapter module dependencies",
-            summary="Node.js is not available for the Photon adapter module",
+            step="adapter worker dependencies",
+            summary="Node.js is not available for the Photon adapter worker",
             expected="Node.js 20.18.1+ is on PATH or PHOTON_NODE_BIN points to it",
             observed=f"missing node binary: {node_bin}",
-            evidence={"adapter_module_dir": str(_ADAPTER_MODULE_DIR)},
+            evidence={"adapter_worker_dir": str(_ADAPTER_WORKER_DIR)},
             repair="install Node.js 20.18.1+, then rerun setup",
         )
 
-    status = _adapter_module_dependency_status()
+    status = _adapter_worker_dependency_status()
     if status.startswith("✓"):
         print(f"  {status}")
         return
     if getattr(ctx.args, "skip_adapter_install", False):
         raise _failed_invariant(
             ctx,
-            step="adapter module dependencies",
-            summary="Photon adapter module dependencies are not installed",
+            step="adapter worker dependencies",
+            summary="Photon adapter worker dependencies are not installed",
             expected="spectrum-ts dependency is installed and current",
             observed=status,
-            evidence={"adapter_module_dir": str(_ADAPTER_MODULE_DIR)},
+            evidence={"adapter_worker_dir": str(_ADAPTER_WORKER_DIR)},
             repair="rerun setup without `--skip-adapter-install`",
         )
 
-    rc = _install_adapter_module()
+    rc = _install_adapter_worker()
     if rc != 0:
         raise _failed_invariant(
             ctx,
-            step="adapter module dependencies",
-            summary="npm install failed for the Photon adapter module",
+            step="adapter worker dependencies",
+            summary="npm install failed for the Photon adapter worker",
             expected="npm install completes successfully",
             observed=f"npm exited with {rc}",
-            evidence={"adapter_module_dir": str(_ADAPTER_MODULE_DIR)},
+            evidence={"adapter_worker_dir": str(_ADAPTER_WORKER_DIR)},
             repair="fix npm/Node errors shown above, then rerun setup",
         )
-    status = _adapter_module_dependency_status()
+    status = _adapter_worker_dependency_status()
     if not status.startswith("✓"):
         raise _failed_invariant(
             ctx,
-            step="adapter module dependencies",
-            summary="Photon adapter module dependencies still are not runnable after install",
+            step="adapter worker dependencies",
+            summary="Photon adapter worker dependencies still are not runnable after install",
             expected="spectrum-ts dependency is installed and current",
             observed=status,
-            evidence={"adapter_module_dir": str(_ADAPTER_MODULE_DIR)},
-            repair="inspect npm output in the adapter module directory, then rerun setup",
+            evidence={"adapter_worker_dir": str(_ADAPTER_WORKER_DIR)},
+            repair="inspect npm output in the adapter worker directory, then rerun setup",
         )
     print(f"  {status}")
 
@@ -936,7 +911,7 @@ def _ensure_photon_gateway_platform_enabled(ctx: _PhotonSetupContext) -> None:
     print(f"  ✓ enabled platforms.photon in {config_path}")
 
 
-def _quick_setup_log_paths(ctx: _PhotonSetupContext) -> dict[str, Path]:
+def _setup_log_paths(ctx: _PhotonSetupContext) -> dict[str, Path]:
     log_dir = ctx.hermes_home / "logs"
     return {
         "gateway": log_dir / "gateway.log",
@@ -945,9 +920,9 @@ def _quick_setup_log_paths(ctx: _PhotonSetupContext) -> dict[str, Path]:
     }
 
 
-def _print_quick_setup_log_paths(ctx: _PhotonSetupContext) -> None:
+def _print_setup_log_paths(ctx: _PhotonSetupContext) -> None:
     print("[logs] Existing logs for this setup:")
-    for label, path in _quick_setup_log_paths(ctx).items():
+    for label, path in _setup_log_paths(ctx).items():
         print(f"  {label:<13}: {path}")
     if ctx.verbose:
         print("  verbose       : streaming new log lines while setup waits")
@@ -955,17 +930,17 @@ def _print_quick_setup_log_paths(ctx: _PhotonSetupContext) -> None:
 
 def _init_log_offsets(ctx: _PhotonSetupContext) -> None:
     ctx.log_offsets = {}
-    for label, path in _quick_setup_log_paths(ctx).items():
+    for label, path in _setup_log_paths(ctx).items():
         try:
             ctx.log_offsets[label] = path.stat().st_size
         except OSError:
             ctx.log_offsets[label] = 0
 
 
-def _stream_quick_setup_logs(ctx: _PhotonSetupContext) -> None:
+def _stream_setup_logs(ctx: _PhotonSetupContext) -> None:
     if not ctx.verbose:
         return
-    for label, path in _quick_setup_log_paths(ctx).items():
+    for label, path in _setup_log_paths(ctx).items():
         offset = ctx.log_offsets.get(label, 0)
         try:
             with path.open("rb") as fh:
@@ -988,7 +963,7 @@ def _collect_relevant_log_tail(
     max_lines: int = 40,
 ) -> dict[str, list[str]]:
     logs: dict[str, list[str]] = {}
-    for label, path in _quick_setup_log_paths(ctx).items():
+    for label, path in _setup_log_paths(ctx).items():
         lines = _tail_text_file(path, max_lines=max_lines * 4)
         relevant = [
             _redact_log_line(line)
@@ -1060,7 +1035,7 @@ def _finalize_failed_invariant_logs(
     error: _FailedInvariant,
     ctx: _PhotonSetupContext,
 ) -> None:
-    _stream_quick_setup_logs(ctx)
+    _stream_setup_logs(ctx)
     if not error.logs:
         error.logs = _collect_relevant_log_tail(ctx)
 
@@ -1092,17 +1067,6 @@ def _save_photon_env_value_checked(
 
 def _photon_env_snapshot(*keys: str) -> dict[str, str]:
     return {key: _get_env_value(key) or "" for key in keys}
-
-
-def _clear_local_project_runtime_state() -> None:
-    for key in (
-        "PHOTON_PROJECT_ID",
-        "PHOTON_PROJECT_SECRET",
-        "PHOTON_PROJECT_NAME",
-        "PHOTON_OPERATOR_PHONE",
-        _PHOTON_ASSIGNED_PHONE_ENV,
-    ):
-        _remove_env_value(key)
 
 
 def _remove_env_value(key: str) -> bool:
@@ -1235,7 +1199,7 @@ def _print_setup_reconciled(ctx: _PhotonSetupContext) -> None:
         print(f"  assigned number   : {ctx.assigned_phone_number}")
     print(f"  adapter health    : {_format_adapter_runtime_status(runtime)}")
     print("  gateway lifecycle : managed by Hermes core")
-    _print_text_photon_number_step(ctx.outcome())
+    _print_text_photon_number_step(ctx)
 
 
 def interactive_setup() -> None:
@@ -1243,8 +1207,12 @@ def interactive_setup() -> None:
     from hermes_cli.cli_output import print_info, prompt_yes_no
 
     if _interactive_setup_already_configured():
-        print_info("Photon iMessage is already configured.")
-        if not prompt_yes_no("Reconfigure Photon iMessage?", False):
+        binding = _interactive_setup_binding_summary()
+        print_info(f"Photon iMessage is already configured: {binding}.")
+        if not prompt_yes_no(
+            f"Reconfigure Photon iMessage bound to {binding}?",
+            False,
+        ):
             return
 
     args = argparse.Namespace(
@@ -1269,7 +1237,7 @@ def _interactive_setup_already_configured() -> bool:
     node_bin = os.getenv("PHOTON_NODE_BIN") or "node"
     if not shutil.which(node_bin):
         return False
-    if not (_ADAPTER_MODULE_DIR / "node_modules").exists():
+    if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
         return False
     operator_phone = _get_env_value("PHOTON_OPERATOR_PHONE") or ""
     if not operator_phone:
@@ -1277,12 +1245,16 @@ def _interactive_setup_already_configured() -> bool:
     return _photon_sender_access_configured()
 
 
-def print_login_first_guidance() -> None:
-    """Explain the primary setup entrypoint."""
-    print()
-    print("Run Photon setup:")
-    print(f"        hermes photon setup {_PHONE_ARG_PLACEHOLDER}")
-    print("It will validate or run Photon login before reconciling runtime state.")
+def _interactive_setup_binding_summary() -> str:
+    operator_phone = (_get_env_value("PHOTON_OPERATOR_PHONE") or "").strip()
+    assigned_phone = (_get_env_value(_PHOTON_ASSIGNED_PHONE_ENV) or "").strip()
+    if operator_phone and assigned_phone:
+        return f"operator {operator_phone}; assigned Photon number {assigned_phone}"
+    if operator_phone:
+        return f"operator {operator_phone}"
+    if assigned_phone:
+        return f"assigned Photon number {assigned_phone}"
+    return "this Hermes profile"
 
 
 def print_incomplete_setup_guidance() -> None:
@@ -1303,11 +1275,6 @@ def print_incomplete_setup_guidance() -> None:
     print("        hermes photon status")
     print("  Docs:")
     print(f"        {_docs_paths()}")
-
-
-def _setup_project_name(args: argparse.Namespace) -> str:
-    _ = args
-    return _FIXED_PROJECT_NAME
 
 
 def _dashboard_url() -> str:
@@ -1348,16 +1315,17 @@ def _candidate_user_payloads(user: Any) -> list[dict[str, Any]]:
     return payloads
 
 
-def _print_text_photon_number_step(outcome: _SetupOutcome) -> None:
-    if outcome.assigned_phone_number:
+def _print_text_photon_number_step(ctx: _PhotonSetupContext) -> None:
+    if ctx.assigned_phone_number:
         print("  Text Hermes:")
-        print(f"        Send \"hi Hermes\" to {outcome.assigned_phone_number}")
+        print(f"        Send \"hi Hermes\" to {ctx.assigned_phone_number}")
         return
 
-    phone_label = outcome.operator_phone or "your phone number"
+    project_name = ctx.dashboard_project_name or ctx.project_name
+    phone_label = ctx.operator_phone or "your phone number"
     print("  Find the assigned Photon number:")
     print(f"        Open {_dashboard_url()}")
-    print(f"        Open project \"{outcome.project_name}\"")
+    print(f"        Open project \"{project_name}\"")
     print(f"        Users -> {phone_label} -> assigned iMessage number")
     print("        Send \"hi Hermes\" to that number")
 
@@ -1514,29 +1482,6 @@ def _merge_project_payloads(*payloads: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
-def _store_selected_project(project: dict[str, Any], *, source: str) -> None:
-    project_id = str(project.get("spectrum_project_id") or "")
-    project_secret = str(project.get("project_secret") or "")
-    extra = {
-        "name": project.get("name") or "Photon Project",
-        "platforms": project.get("platforms") or [],
-        "source": source,
-        "selected_at": int(time.time()),
-        "created_by": "hermes-agent",
-    }
-    dashboard_project_id = project.get("dashboard_project_id")
-    if dashboard_project_id and dashboard_project_id != project_id:
-        extra["dashboard_project_id"] = dashboard_project_id
-    photon_auth.store_project_credentials(project_id, project_secret, **extra)
-
-
-def _print_project_choices(projects: list[dict[str, Any]], heading: str) -> None:
-    print()
-    print(heading)
-    for index, project in enumerate(projects, start=1):
-        print(f"  {index}. {_project_summary(project)}")
-
-
 def _project_summary(project: dict[str, Any]) -> str:
     name = project.get("name") or "(unnamed)"
     dashboard_id = project.get("dashboard_project_id") or "-"
@@ -1586,7 +1531,7 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     # The two non-credential rows live here so the helper stays purely
     # about credentials.
     node_bin = os.getenv("PHOTON_NODE_BIN") or shutil.which("node")
-    adapter_deps_status = _adapter_module_dependency_status()
+    adapter_deps_status = _adapter_worker_dependency_status()
     adapter_runtime = _read_adapter_runtime_state(ctx.hermes_home)
     project_name = _get_env_value("PHOTON_PROJECT_NAME") or _FIXED_PROJECT_NAME
     operator_phone = _get_env_value("PHOTON_OPERATOR_PHONE") or "✗ missing"
@@ -1628,7 +1573,7 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     return 0
 
 
-def _install_adapter_module() -> int:
+def _install_adapter_worker() -> int:
     npm = shutil.which("npm") or "npm"
     if not shutil.which(npm):
         print(
@@ -1637,10 +1582,10 @@ def _install_adapter_module() -> int:
             file=sys.stderr,
         )
         return 1
-    print(f"  $ cd {_ADAPTER_MODULE_DIR} && {npm} install")
+    print(f"  $ cd {_ADAPTER_WORKER_DIR} && {npm} install")
     proc = subprocess.run(  # noqa: S603
         [npm, "install"],
-        cwd=str(_ADAPTER_MODULE_DIR),
+        cwd=str(_ADAPTER_WORKER_DIR),
         check=False,
     )
     if proc.returncode != 0:
@@ -1648,8 +1593,8 @@ def _install_adapter_module() -> int:
     return proc.returncode
 
 
-def _adapter_module_dependency_status() -> str:
-    if not (_ADAPTER_MODULE_DIR / "node_modules").exists():
+def _adapter_worker_dependency_status() -> str:
+    if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
         return f"✗ run `hermes photon setup {_PHONE_ARG_PLACEHOLDER}`"
 
     version, problems = _installed_spectrum_ts()
@@ -1683,7 +1628,7 @@ def _installed_spectrum_ts() -> tuple[Optional[str], list[Any]]:
     try:
         proc = subprocess.run(  # noqa: S603
             [npm, "ls", "spectrum-ts", "--depth=0", "--json"],
-            cwd=str(_ADAPTER_MODULE_DIR),
+            cwd=str(_ADAPTER_WORKER_DIR),
             capture_output=True,
             text=True,
             check=False,
@@ -1740,39 +1685,6 @@ def _cmd_projects(args: argparse.Namespace) -> int:
         print("Photon projects")
         for project in normalized:
             print("  " + _project_summary(project))
-        return 0
-
-    if sub == "select":
-        requested = str(args.project_id)
-        matches = [
-            project for project in normalized
-            if requested in {
-                str(project.get("dashboard_project_id") or ""),
-                str(project.get("spectrum_project_id") or ""),
-            }
-        ]
-        if not matches:
-            print(f"project not found: {requested}", file=sys.stderr)
-            return 1
-        if len(matches) > 1:
-            _print_project_choices(matches, "Multiple projects matched that id.")
-            return 1
-        project = _refresh_project_details(token, matches[0])
-        if not (project.get("spectrum_enabled") and project.get("imessage_enabled")):
-            print(
-                "selected project is not a Spectrum iMessage project",
-                file=sys.stderr,
-            )
-            return 1
-        if not (project.get("spectrum_project_id") and project.get("project_secret")):
-            print(
-                "selected project cannot be adopted because Photon did not "
-                "return spectrumProjectId + projectSecret for it",
-                file=sys.stderr,
-            )
-            return 1
-        _store_selected_project(project, source="manual-select")
-        print("✓ selected Photon project")
         return 0
 
     print(f"unknown projects subcommand: {sub}", file=sys.stderr)

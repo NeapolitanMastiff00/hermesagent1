@@ -30,8 +30,7 @@ Before implementing Photon setup/runtime changes, read:
 
 Treat the top section, `Update: Fixed hermes-agent Project Design`, and the
 `Fixed-Project Implementation Plan` as the current contract. Those sections
-supersede later references in the same document to user-selected project names
-or `hermes photon setup [project_name] <phone>`.
+define the supported `hermes photon setup <phone>` flow.
 
 Use the later sections and implementation log as target behavior and migration
 context, not as permission to edit outside the Photon plugin scope.
@@ -42,8 +41,8 @@ context, not as permission to edit outside the Photon plugin scope.
 - The dashboard project name is always exactly `hermes-agent`.
 - Users do not choose a project during setup. Do not expose `--project-name` on
   the primary setup path, and reject extra project-name positionals.
-- Keep `quick-setup` only as a compatibility wrapper that forwards to the same
-  fixed-project setup flow.
+- Do not expose `quick-setup`; the supported setup entrypoint is
+  `hermes photon setup <phone>`.
 - Add a single Photon CLI constant for the fixed project name and use it for
   project lookup, project creation, persistence, logs, status, and success
   output.
@@ -73,7 +72,7 @@ Phone reconciliation must:
 - surface and persist/report the assigned Photon or iMessage number when Photon
   returns one
 
-Primary runtime uses the Spectrum adapter module path described in the refactor
+Primary runtime uses the private adapter worker path described in the refactor
 plan. New setup should stay on the local adapter path and must not reintroduce
 Hermes-managed public callback or public exposure machinery.
 
@@ -94,6 +93,6 @@ Preferred local checks:
 ```bash
 scripts/run_tests.sh tests/plugins/platforms/photon
 python -m py_compile plugins/platforms/photon/*.py
-node --check plugins/platforms/photon/sidecar/index.mjs
+node --check plugins/platforms/photon/adapter_worker/index.mjs
 git diff --check
 ```

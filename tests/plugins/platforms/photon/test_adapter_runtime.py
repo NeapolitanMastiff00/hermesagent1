@@ -82,7 +82,7 @@ def test_sdk_event_normalizes_to_message_event(
     assert event.source.user_id == "+15105550123"
 
 
-def test_sdk_event_dispatches_each_sdk_message(
+def test_sdk_event_dedupes_repeated_sdk_message(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -103,7 +103,7 @@ def test_sdk_event_dispatches_each_sdk_message(
     asyncio.run(adapter._handle_sdk_event(payload))
     asyncio.run(adapter._handle_sdk_event(payload))
 
-    assert [event.text for event in events] == ["once", "once"]
+    assert [event.text for event in events] == ["once"]
 
 
 def test_send_builds_sdk_payload_and_maps_success(

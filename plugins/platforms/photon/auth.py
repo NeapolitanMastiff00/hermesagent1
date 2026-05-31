@@ -263,7 +263,7 @@ def setup_lock(
             except (BlockingIOError, OSError, PermissionError):
                 if time.monotonic() >= deadline:
                     raise TimeoutError(
-                        "another `hermes photon quick-setup` process is already running"
+                        "another `hermes photon setup` process is already running"
                     )
                 time.sleep(0.05)
 
@@ -332,38 +332,6 @@ def request_device_code(
         verification_uri_complete=data.get("verification_uri_complete"),
         expires_in=int(data.get("expires_in") or DEFAULT_POLL_TIMEOUT),
         interval=int(data.get("interval") or DEFAULT_POLL_INTERVAL),
-    )
-
-
-def poll_for_token(
-    code: DeviceCode,
-    *,
-    client_id: str = DEFAULT_CLIENT_ID,
-    timeout: Optional[int] = None,
-    interval: Optional[int] = None,
-    on_pending: Optional[callable] = None,
-    on_debug: Optional[AuthDebugCallback] = None,
-) -> str:
-    """Poll ``/api/auth/device/token`` until the user approves.
-
-    Returns the bearer token from the JSON response body. This compatibility
-    wrapper matches the official Photon CLI; the full login path validates all
-    token-like candidates before saving anything.
-    """
-    candidates = poll_for_token_candidates(
-        code,
-        client_id=client_id,
-        timeout=timeout,
-        interval=interval,
-        on_pending=on_pending,
-        on_debug=on_debug,
-    )
-    for candidate in candidates:
-        if candidate.source != "set-auth-token":
-            return candidate.token
-    raise RuntimeError(
-        "Photon returned 200 but no access_token in the response "
-        "body; refusing to save the unusable session header token"
     )
 
 
@@ -454,23 +422,6 @@ def poll_for_token_candidates(
         )
         time.sleep(sleep)
     raise TimeoutError("Photon device login timed out")
-
-
-def _device_response_access_token(body: Dict[str, Any]) -> Optional[str]:
-    """Extract the API bearer token from known device-token response shapes."""
-    token, _source = _device_response_access_token_with_source(body)
-    return token
-
-
-def _device_response_access_token_with_source(
-    body: Dict[str, Any],
-) -> Tuple[Optional[str], Optional[str]]:
-    for candidate in _device_response_token_candidates(
-        body,
-        include_set_auth_token=False,
-    ):
-        return candidate.token, candidate.source
-    return None, None
 
 
 def _device_response_token_candidates(
@@ -880,38 +831,36 @@ def list_projects(token: str) -> list[Dict[str, Any]]:
     return _project_items(data)
 
 
-def find_dashboard_project_for_spectrum_id(
-    token: str,
-    spectrum_project_id: str,
-) -> Optional[Dict[str, Any]]:
-    """Return the dashboard project that maps to a Spectrum project id.
+def check_phone_availability(token: str, phone_number: str) -> Optional[bool]:
+    """Return shared iMessage availability for a phone number.
 
-    ``PHOTON_PROJECT_ID`` is Hermes' canonical runtime id.  Dashboard ids are
-    only a visibility/debug aid, so this helper derives dashboard state from
-    the canonical Spectrum id instead of letting dashboard ids drive runtime.
+    The dashboard exposes this as a cheap preflight before creating a shared
+    Spectrum user. ``None`` means the endpoint returned no boolean result, so
+    callers should let the create-user endpoint be the source of truth.
     """
-    wanted = str(spectrum_project_id or "").strip()
-    if not wanted:
+    if httpx is None:
+        raise RuntimeError("httpx is required for Photon phone availability")
+    phone = str(phone_number or "").strip()
+    if not E164_RE.match(phone):
+        raise ValueError(
+            "phone_number must be E.164 (format +<country-code><number>); "
+            f"got {phone_number!r}"
+        )
+    resp = httpx.get(
+        f"{_dashboard_host()}/api/projects/check-availability",
+        params={"phoneNumber": phone},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30.0,
+    )
+    _raise_for_dashboard_status(
+        resp,
+        action="check Photon shared iMessage availability",
+    )
+    data = resp.json() or {}
+    if not isinstance(data, dict):
         return None
-
-    projects = list_projects(token)
-    normalized = [normalize_project(project) for project in projects]
-    for project in normalized:
-        if str(project.get("spectrum_project_id") or "").strip() == wanted:
-            return project
-
-    # Some dashboard list responses omit nested Spectrum credentials.  When a
-    # dashboard id is available, fetch details and retry against the expanded
-    # project payload before declaring the runtime project invisible.
-    for raw, project in zip(projects, normalized):
-        dashboard_project_id = str(project.get("dashboard_project_id") or "").strip()
-        if not dashboard_project_id:
-            continue
-        details = get_project(token, dashboard_project_id)
-        detailed = normalize_project(_merge_payloads(raw, details))
-        if str(detailed.get("spectrum_project_id") or "").strip() == wanted:
-            return detailed
-    return None
+    value = data.get("available")
+    return bool(value) if isinstance(value, bool) else None
 
 
 def _raise_for_dashboard_status(resp: Any, *, action: str) -> None:
@@ -1056,27 +1005,6 @@ def normalize_project(project: Dict[str, Any]) -> Dict[str, Any]:
         ),
         "raw": project,
     }
-
-
-def reusable_projects(
-    projects: list[Dict[str, Any]],
-    *,
-    preferred_name: str = "Hermes Agent",
-) -> list[Dict[str, Any]]:
-    """Return compatible Spectrum/iMessage projects matching the setup name."""
-    normalized = [normalize_project(project) for project in projects]
-    compatible = [
-        project for project in normalized
-        if project["spectrum_enabled"] and project["imessage_enabled"]
-    ]
-    preferred = preferred_name.strip().lower()
-    if not preferred:
-        return compatible
-    named = [
-        project for project in compatible
-        if str(project.get("name") or "").strip().lower() == preferred
-    ]
-    return named
 
 
 # ---------------------------------------------------------------------------
@@ -1324,27 +1252,3 @@ def print_credential_summary(emit: Any = print) -> None:
         "  project key         : " + labels["project_key"],
     ]
     emit("\n".join(rows))
-
-
-def credential_summary() -> Dict[str, str]:
-    """Return a fully pre-formatted credential status dict.
-
-    Caller-safe: every value is one of ``"✓ stored"`` / ``"✗ missing"``
-    literals, or a UUID for the project id.
-    """
-    def _present_token() -> str:
-        return "✓ stored" if load_photon_token() else "✗ missing (run `hermes photon login`)"
-
-    def _present_project_id() -> str:
-        pid, _sec = load_project_credentials()
-        return pid or "✗ missing"
-
-    def _present_project_secret() -> str:
-        _pid, sec = load_project_credentials()
-        return "✓ stored" if sec else "✗ missing"
-
-    return {
-        "device_token": _present_token(),
-        "project_id": _present_project_id(),
-        "project_key": _present_project_secret(),
-    }

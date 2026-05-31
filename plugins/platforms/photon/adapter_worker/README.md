@@ -1,14 +1,14 @@
-# Photon adapter module
+# Photon adapter worker
 
 Private Node worker used by `plugins/platforms/photon/adapter.py` to call the
 Photon Spectrum TypeScript SDK (`spectrum-ts`).
 
-The Python adapter is the Hermes boundary. This module only handles SDK calls
+The Python adapter is the Hermes boundary. This worker only handles SDK calls
 over stdin/stdout JSON lines:
 
 - subscribes to `app.messages`
 - emits normalized inbound Spectrum events to `adapter.py`
-- accepts send, typing, status, and shutdown commands from `adapter.py`
+- accepts send, typing, and shutdown commands from `adapter.py`
 - calls `space.send(...)` for outbound messages
 
 It does not expose HTTP endpoints, register webhooks, or manage tunnels.
@@ -16,12 +16,12 @@ It does not expose HTTP endpoints, register webhooks, or manage tunnels.
 ## Install
 
 ```bash
-cd plugins/platforms/photon/sidecar
+cd plugins/platforms/photon/adapter_worker
 npm install
 ```
 
 The `hermes photon setup <phone>` command runs `npm install` here when adapter
-module dependencies are missing.
+worker dependencies are missing.
 
 ## Runtime
 

@@ -1,30 +1,22 @@
-# Photon Platform Plugin
+# Photon iMessage Platform Plugin
 
-Photon connects Hermes to iMessage through the Photon Spectrum SDK.
+Photon connects Hermes to iMessage through the Photon Spectrum SDK. Use this
+plugin when you want the Hermes gateway to receive iMessages and send replies
+without exposing a local webhook or Cloudflare tunnel.
 
-The runtime boundary is `plugins/platforms/photon/adapter.py`. The Python
-adapter owns Hermes-specific behavior:
-
-- Spectrum SDK event normalization
-- `MessageEvent` creation
-- outbound payload construction
-- `SendResult` mapping
-- adapter health/status and current-home runtime state
-
-The Spectrum SDK currently runs in Node, so `adapter.py` starts a private
-adapter module process over stdio. That process is an implementation detail and
-does not expose HTTP endpoints.
-
-## Setup Contract
+## Setup
 
 Primary setup command:
 
 ```bash
-hermes photon setup +15105550123
+hermes photon setup '+<country-code><number>'
 ```
 
-Setup always uses the fixed Photon dashboard project name `hermes-agent`.
-Users do not choose a project name on the primary setup path.
+Replace `+<country-code><number>` with your real E.164 phone number. Do not put
+personal phone numbers in committed docs, examples, or bug reports.
+
+Setup always uses the fixed Photon dashboard project name `hermes-agent`. Users
+do not choose a project name on the primary setup path.
 
 Setup reconciles:
 
@@ -33,60 +25,72 @@ Setup reconciles:
 3. Spectrum project credentials for the current Hermes home.
 4. Operator phone user lookup or creation.
 5. `PHOTON_ALLOWED_USERS` for the operator phone unless access is open.
-6. Adapter module dependencies in `plugins/platforms/photon/sidecar`.
+6. Private adapter-worker dependencies.
 7. `platforms.photon.enabled=true` in `config.yaml`.
 
-Setup does not start a gateway. Start or restart the Hermes gateway after setup
-so the gateway can load `adapter.py`, start the SDK worker, and subscribe to the
-Spectrum stream.
+After setup, start or restart the Hermes gateway so it can load the Photon
+adapter and subscribe to Spectrum events. Then check status:
 
-`quick-setup` remains only as an alias for the same fixed-project setup flow.
+```bash
+hermes photon status
+```
+
+The supported setup path tracks one operator phone and one assigned Photon
+number for the current Hermes home. Running setup with a different phone
+reconciles that phone and updates the local operator/assigned-number state.
 
 ## Runtime Flow
 
-Inbound:
+```mermaid
+flowchart LR
+    subgraph inbound["Inbound"]
+        A["Photon Spectrum SDK stream"] --> B["Private Node SDK worker"]
+        B --> C["adapter.py"]
+        C --> D["Hermes gateway MessageEvent"]
+    end
 
-```text
-Photon Spectrum SDK
-  -> private adapter module process
-  -> plugins/platforms/photon/adapter.py
-  -> Hermes gateway MessageEvent
+    subgraph outbound["Outbound"]
+        E["Hermes gateway reply"] --> F["adapter.py"]
+        F --> G["Private Node SDK worker"]
+        G --> H["Photon Spectrum SDK send"]
+    end
 ```
 
-Outbound:
+`plugins/platforms/photon/adapter.py` is the Hermes boundary. It owns Spectrum
+event normalization, `MessageEvent` creation, outbound payload construction,
+`SendResult` mapping, adapter health, and current-home runtime state.
 
-```text
-Hermes gateway SendResult request
-  -> plugins/platforms/photon/adapter.py
-  -> private adapter module process
-  -> Photon Spectrum SDK
-```
+The Spectrum SDK currently runs in Node, so `adapter.py` starts a private worker
+process over stdio. The worker is an implementation detail; it does not expose
+HTTP endpoints.
 
-The adapter writes current-home runtime state to:
+The adapter writes runtime state to:
 
 ```text
 <HERMES_HOME>/photon/adapter-runtime.json
 ```
 
-That state records the worker PID, project ID, operator phone, start time,
-adapter health, SDK connection state, last event/send time, and last error.
-
 ## Commands
 
 ```bash
+# Authenticate with Photon.
 hermes photon login
-hermes photon setup +15105550123
-hermes photon quick-setup --phone +15105550123
-hermes photon allow-phone +15105550123
-hermes photon status
-hermes photon reset
-hermes photon reset --all
-hermes photon projects list
-hermes photon projects select <project-id>
-```
 
-`projects select` is a diagnostic/manual binding command. The primary setup
-path still resolves only the fixed `hermes-agent` project.
+# Configure the fixed hermes-agent project for your operator phone.
+hermes photon setup '+<country-code><number>'
+
+# Show project, credential, adapter, and sender-access state.
+hermes photon status
+
+# Clear local Photon project/runtime identity.
+hermes photon reset
+
+# Clear local Photon project/runtime identity and dashboard login token.
+hermes photon reset --all
+
+# List visible Photon dashboard projects.
+hermes photon projects list
+```
 
 ## Important Environment
 
@@ -95,7 +99,6 @@ Setup writes these values to the current Hermes home:
 ```text
 PHOTON_PROJECT_ID
 PHOTON_PROJECT_SECRET
-PHOTON_PROJECT_NAME=hermes-agent
 PHOTON_OPERATOR_PHONE
 PHOTON_ASSIGNED_PHONE_NUMBER
 PHOTON_ALLOWED_USERS
@@ -112,16 +115,27 @@ PHOTON_HOME_CHANNEL
 PHOTON_HOME_CHANNEL_NAME
 ```
 
-## Status Output
+## Debugging Logs
 
-`hermes photon status` reports the fixed project, Spectrum credential validity,
-operator phone, assigned number when known, adapter module dependency state,
-adapter runtime state, sender authorization, and the next action.
+Photon adapter runtime logs are written through the Hermes gateway logger. Use
+the built-in logs command when debugging Photon connect, inbound message, or send
+failures:
 
-If adapter runtime is not healthy after setup, start or restart the gateway. The
-gateway is responsible for constructing the Photon platform adapter.
+```bash
+hermes logs gateway -n 200
+hermes logs gateway -f
+```
 
-## Reset
+The raw log file for the default Hermes home is:
+
+```text
+/Users/raysmacbookair/.hermes/logs/gateway.log
+```
+
+Search this file for `photon`, `photon-adapter`, `Spectrum`, `SDK_WORKER`, or
+the relevant project ID when tracing a Photon issue.
+
+## Reset Notes
 
 `hermes photon reset` clears local Photon project/runtime identity for the
 current Hermes home and keeps the dashboard login token.
@@ -130,12 +144,3 @@ current Hermes home and keeps the dashboard login token.
 confirmation.
 
 Neither reset command deletes Photon dashboard projects or users.
-
-## Local Development Checks
-
-```bash
-scripts/run_tests.sh tests/plugins/platforms/photon
-python -m py_compile plugins/platforms/photon/*.py
-node --check plugins/platforms/photon/sidecar/index.mjs
-git diff --check
-```

@@ -14,7 +14,6 @@
 //   stdin JSON lines:
 //     {requestId, type:"send", spaceId, text, replyTo?}
 //     {requestId, type:"typing", spaceId}
-//     {requestId, type:"status"}
 //     {requestId, type:"shutdown"}
 
 import readline from "node:readline";
@@ -244,7 +243,7 @@ try {
     error: {
       code: "MISSING_SPECTRUM_SDK",
       message:
-        "spectrum-ts is not installed. Run npm install inside plugins/platforms/photon/sidecar. " +
+        "spectrum-ts is not installed. Run npm install inside plugins/platforms/photon/adapter_worker. " +
         (error && error.message ? error.message : String(error)),
       retryable: false,
     },
@@ -297,20 +296,6 @@ async function handleCommand(command) {
   const requestId = command.requestId;
   const type = command.type;
   try {
-    if (type === "status") {
-      emit({
-        type: "response",
-        requestId,
-        ok: true,
-        data: {
-          connected: true,
-          pid: process.pid,
-          cachedSpaces: cachedSpaces.size,
-        },
-      });
-      return;
-    }
-
     if (type === "shutdown") {
       emit({ type: "response", requestId, ok: true, data: { stopping: true } });
       await shutdown("command");

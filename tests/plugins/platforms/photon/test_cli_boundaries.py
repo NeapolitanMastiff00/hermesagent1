@@ -1,4 +1,4 @@
-"""Tests for Photon quick-setup compatibility and CLI boundaries."""
+"""Tests for Photon CLI setup boundaries."""
 from __future__ import annotations
 
 import argparse
@@ -61,8 +61,8 @@ def test_primary_setup_reconciler_stays_inside_photon_boundary(
     monkeypatch.setattr(photon_cli, "_ensure_operator_phone", record("operator-phone"))
     monkeypatch.setattr(
         photon_cli,
-        "_ensure_adapter_module_ready",
-        record("adapter-module-ready"),
+        "_ensure_adapter_worker_ready",
+        record("adapter-worker-ready"),
     )
     monkeypatch.setattr(
         photon_cli,
@@ -77,7 +77,7 @@ def test_primary_setup_reconciler_stays_inside_photon_boundary(
         "dashboard-auth",
         "fixed-spectrum-project",
         "operator-phone",
-        "adapter-module-ready",
+        "adapter-worker-ready",
         "platform-enabled",
         "gateway-handoff",
     ]
@@ -103,6 +103,53 @@ def test_interactive_setup_runs_setup_without_existing_token_or_project(
     assert len(captured) == 1
     assert captured[0].phone is None
     assert captured[0].no_browser is False
+
+
+def test_interactive_setup_reconfigure_prompt_shows_current_binding(
+    monkeypatch: Any,
+) -> None:
+    import hermes_cli.cli_output as cli_output
+
+    prompts: list[str] = []
+    info_messages: list[str] = []
+
+    monkeypatch.setattr(photon_cli, "_interactive_setup_already_configured", lambda: True)
+    monkeypatch.setattr(
+        photon_cli,
+        "_get_env_value",
+        lambda key: {
+            "PHOTON_OPERATOR_PHONE": "+15105550123",
+            photon_cli._PHOTON_ASSIGNED_PHONE_ENV: "+15550001111",
+        }.get(key),
+    )
+    monkeypatch.setattr(cli_output, "print_info", lambda message: info_messages.append(message))
+
+    def fake_prompt_yes_no(question: str, default: bool = True) -> bool:
+        prompts.append(question)
+        assert default is False
+        return False
+
+    monkeypatch.setattr(cli_output, "prompt_yes_no", fake_prompt_yes_no)
+    monkeypatch.setattr(
+        photon_cli,
+        "_cmd_setup",
+        lambda _args: pytest.fail("declining reconfigure must not run setup"),
+    )
+
+    photon_cli.interactive_setup()
+
+    assert info_messages == [
+        (
+            "Photon iMessage is already configured: operator +15105550123; "
+            "assigned Photon number +15550001111."
+        )
+    ]
+    assert prompts == [
+        (
+            "Reconfigure Photon iMessage bound to operator +15105550123; "
+            "assigned Photon number +15550001111?"
+        )
+    ]
 
 
 def test_registered_platform_setup_fn_enters_interactive_setup(

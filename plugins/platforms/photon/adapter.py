@@ -24,6 +24,7 @@ import os
 import shutil
 import signal
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,17 +52,18 @@ logger = logging.getLogger(__name__)
 # Constants
 
 _MAX_MESSAGE_LENGTH = 8000
+_DEDUP_MAX_SIZE = 4000
+_DEDUP_WINDOW_SECONDS = 48 * 3600
 
-# Keep this directory name for now to avoid setup/install churn. It contains
-# the Spectrum SDK dependency tree used by the private worker.
-_ADAPTER_MODULE_DIR = Path(__file__).parent / "sidecar"
+# The private Node worker contains the Spectrum SDK dependency tree.
+_ADAPTER_WORKER_DIR = Path(__file__).parent / "adapter_worker"
 
 _WORKER_READY_TIMEOUT_SECONDS = 20.0
 _WORKER_REQUEST_TIMEOUT_SECONDS = 30.0
 _WORKER_SHUTDOWN_TIMEOUT_SECONDS = 3.0
 
 
-_ADAPTER_MODULE_ENTRYPOINT = _ADAPTER_MODULE_DIR / "index.mjs"
+_ADAPTER_WORKER_ENTRYPOINT = _ADAPTER_WORKER_DIR / "index.mjs"
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +89,7 @@ def check_requirements() -> bool:
     """Return True when the private Spectrum SDK worker can be started."""
     if not shutil.which(os.getenv("PHOTON_NODE_BIN") or "node"):
         return False
-    if not (_ADAPTER_MODULE_DIR / "node_modules").exists():
+    if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
         # spectrum-ts not installed yet. `hermes photon setup` installs it.
         return False
     return True
@@ -221,6 +223,7 @@ class PhotonAdapter(BasePlatformAdapter):
         self._worker_wait_task: Optional[asyncio.Task] = None
         self._worker_ready: Optional[asyncio.Future] = None
         self._pending_requests: Dict[str, asyncio.Future] = {}
+        self._seen_messages: Dict[str, float] = {}
         self._stopping = False
 
         self._adapter_state = "disconnected"
@@ -287,10 +290,10 @@ class PhotonAdapter(BasePlatformAdapter):
     # -- Private Spectrum SDK worker --------------------------------------
 
     async def _start_sdk_worker(self) -> None:
-        if not (_ADAPTER_MODULE_DIR / "node_modules").exists():
+        if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
             raise PermanentAdapterError(
                 "MISSING_SPECTRUM_SDK",
-                f"Photon adapter deps are not installed. Run: cd {_ADAPTER_MODULE_DIR} && npm install",
+                f"Photon adapter worker deps are not installed. Run: cd {_ADAPTER_WORKER_DIR} && npm install",
             )
 
         self._stopping = False
@@ -300,8 +303,8 @@ class PhotonAdapter(BasePlatformAdapter):
         )
         proc = await asyncio.create_subprocess_exec(
             self._node_bin,
-            str(_ADAPTER_MODULE_ENTRYPOINT),
-            cwd=str(_ADAPTER_MODULE_DIR),
+            str(_ADAPTER_WORKER_ENTRYPOINT),
+            cwd=str(_ADAPTER_WORKER_DIR),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -564,6 +567,9 @@ class PhotonAdapter(BasePlatformAdapter):
         message_id = _extract_message_id(payload)
         if not message_id:
             message_id = _stable_event_id(payload)
+        if self._is_duplicate(message_id):
+            logger.info("[photon] duplicate SDK message ignored: message_id=%s", message_id)
+            return
         try:
             event = self._message_event_from_sdk_event(payload, message_id=message_id)
         except ValueError as e:
@@ -572,6 +578,26 @@ class PhotonAdapter(BasePlatformAdapter):
         self._last_event_at = _utc_now_iso()
         self._write_adapter_runtime_state()
         await self.handle_message(event)
+
+    def _is_duplicate(self, message_id: str) -> bool:
+        now = time.time()
+        cutoff = now - _DEDUP_WINDOW_SECONDS
+        stale = [
+            seen_id
+            for seen_id, seen_at in self._seen_messages.items()
+            if seen_at < cutoff
+        ]
+        for seen_id in stale:
+            self._seen_messages.pop(seen_id, None)
+        if message_id in self._seen_messages:
+            self._seen_messages[message_id] = now
+            return True
+        self._seen_messages[message_id] = now
+        if len(self._seen_messages) > _DEDUP_MAX_SIZE:
+            oldest = sorted(self._seen_messages.items(), key=lambda item: item[1])
+            for seen_id, _seen_at in oldest[: len(self._seen_messages) - _DEDUP_MAX_SIZE]:
+                self._seen_messages.pop(seen_id, None)
+        return False
 
     def _message_event_from_sdk_event(
         self,
@@ -865,7 +891,7 @@ def register(ctx) -> None:
             "Run `hermes photon login`, then `hermes photon setup "
             "'+<country-code><number>'` to create/adopt the fixed "
             "hermes-agent Spectrum project, link your phone number, and "
-            "install the local adapter module."
+            "install the local adapter worker."
         ),
         setup_fn=_cli.interactive_setup,
         env_enablement_fn=_env_enablement,

@@ -53,37 +53,27 @@ def test_setup_parser_rejects_removed_webhook_command() -> None:
         _parser().parse_args(["webhook", "list"])
 
 
-def test_quick_setup_forwards_to_fixed_setup(monkeypatch: Any) -> None:
-    calls: list[tuple[str, bool]] = []
-
-    def fake_setup(args: argparse.Namespace, *, compatibility_alias: bool = False) -> int:
-        calls.append((args.phone, compatibility_alias))
-        return 0
-
-    monkeypatch.setattr(photon_cli, "_cmd_setup", fake_setup)
-
-    rc = photon_cli._cmd_quick_setup(
-        argparse.Namespace(project_name=None, phone=PHONE)
-    )
-
-    assert rc == 0
-    assert calls == [(PHONE, True)]
+def test_projects_select_command_is_removed() -> None:
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["projects", "select", "project-1"])
 
 
-def test_quick_setup_rejects_project_name() -> None:
-    rc = photon_cli._cmd_quick_setup(
-        argparse.Namespace(project_name="custom", new_project=False, phone=PHONE)
-    )
+def test_reset_positional_all_alias_is_removed() -> None:
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["reset", "all"])
 
-    assert rc == 2
+    args = _parser().parse_args(["reset", "--all"])
+    assert args.photon_command == "reset"
+    assert args.all is True
 
 
-def test_quick_setup_rejects_new_project() -> None:
-    rc = photon_cli._cmd_quick_setup(
-        argparse.Namespace(project_name=None, new_project=True, phone=PHONE)
-    )
+def test_quick_setup_command_is_removed() -> None:
+    with pytest.raises(SystemExit):
+        _parser().parse_args(["quick-setup", "--phone", PHONE])
 
-    assert rc == 2
+    help_text = _parser().format_help()
+
+    assert "quick-setup" not in help_text
 
 
 def test_fixed_project_existing_match_is_used(tmp_path: Path, monkeypatch: Any) -> None:
@@ -259,6 +249,88 @@ def test_missing_project_user_is_created(tmp_path: Path, monkeypatch: Any) -> No
     assert saved["PHOTON_OPERATOR_PHONE"] == PHONE
 
 
+def test_missing_project_user_prechecks_shared_number_availability(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    ctx = _ctx(tmp_path)
+    ctx.project_id = "project-1"
+    ctx.project_secret = "secret-1"
+    ctx.dashboard_token = "dashboard-token"
+    availability_calls: list[str] = []
+    created: list[str] = []
+    saved: dict[str, str] = {}
+
+    monkeypatch.setattr(photon_cli.photon_auth, "find_project_user_by_phone", lambda *_args: None)
+
+    def fake_check(_token: str, phone: str) -> bool:
+        availability_calls.append(phone)
+        return True
+
+    def fake_create(*_args: Any, phone_number: str, **_kw: Any) -> dict[str, Any]:
+        created.append(phone_number)
+        return {"phoneNumber": phone_number, "assignedPhoneNumber": "+15550003333"}
+
+    monkeypatch.setattr(photon_cli.photon_auth, "check_phone_availability", fake_check)
+    monkeypatch.setattr(photon_cli.photon_auth, "create_user", fake_create)
+    monkeypatch.setattr(photon_cli, "_ensure_operator_phone_allowed", lambda *_args, **_kw: True)
+    monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: saved.get(key))
+    monkeypatch.setattr(
+        photon_cli,
+        "_save_photon_env_value_checked",
+        lambda _ctx, key, value: saved.setdefault(key, value) is None,
+    )
+
+    photon_cli._ensure_operator_phone(ctx)
+
+    assert availability_calls == [PHONE]
+    assert created == [PHONE]
+    assert ctx.assigned_phone_number == "+15550003333"
+
+
+def test_unavailable_shared_number_stops_before_user_create(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    ctx = _ctx(tmp_path)
+    ctx.project_id = "project-1"
+    ctx.project_secret = "secret-1"
+    ctx.dashboard_token = "dashboard-token"
+
+    monkeypatch.setattr(photon_cli.photon_auth, "find_project_user_by_phone", lambda *_args: None)
+    monkeypatch.setattr(photon_cli.photon_auth, "check_phone_availability", lambda *_args: False)
+    monkeypatch.setattr(
+        photon_cli.photon_auth,
+        "create_user",
+        lambda *_args, **_kw: pytest.fail("unavailable phones must not create users"),
+    )
+
+    with pytest.raises(photon_cli._FailedInvariant) as raised:
+        photon_cli._ensure_operator_phone(ctx)
+
+    assert "no shared iMessage number" in raised.value.summary
+
+
+def test_existing_user_create_conflict_must_verify_current_project(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    ctx = _ctx(tmp_path)
+    ctx.project_id = "project-1"
+    ctx.project_secret = "secret-1"
+
+    monkeypatch.setattr(photon_cli.photon_auth, "find_project_user_by_phone", lambda *_args: None)
+
+    with pytest.raises(photon_cli._FailedInvariant) as raised:
+        photon_cli._require_project_user_by_phone(
+            ctx,
+            PHONE,
+            cause=RuntimeError("user already exists"),
+        )
+
+    assert "not in the current Photon project" in raised.value.summary
+
+
 def test_new_setup_reconciler_uses_adapter_flow(
     tmp_path: Path,
     monkeypatch: Any,
@@ -273,7 +345,7 @@ def test_new_setup_reconciler_uses_adapter_flow(
         lambda _ctx, _token: calls.append("project"),
     )
     monkeypatch.setattr(photon_cli, "_ensure_operator_phone", lambda _ctx: calls.append("phone"))
-    monkeypatch.setattr(photon_cli, "_ensure_adapter_module_ready", lambda _ctx: calls.append("deps"))
+    monkeypatch.setattr(photon_cli, "_ensure_adapter_worker_ready", lambda _ctx: calls.append("deps"))
     monkeypatch.setattr(photon_cli, "_ensure_photon_gateway_platform_enabled", lambda _ctx: calls.append("platform"))
     monkeypatch.setattr(photon_cli, "_report_gateway_handoff", lambda _ctx: calls.append("handoff"))
 
@@ -283,6 +355,7 @@ def test_new_setup_reconciler_uses_adapter_flow(
 
     photon_cli._run_setup_reconciler(ctx)
 
+    assert ctx.dashboard_token == "token"
     assert calls == [
         "project",
         "phone",
