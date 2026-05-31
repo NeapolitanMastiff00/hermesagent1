@@ -18,6 +18,8 @@ vi.mock("@/lib/api", () => ({
     addMemoryEntry: vi.fn(),
     updateMemoryEntry: vi.fn(),
     removeMemoryEntry: vi.fn(),
+    getAuthMe: vi.fn().mockRejectedValue(new Error("unauthorized")),
+    logout: vi.fn(),
     getStatus: vi.fn().mockResolvedValue({}),
     getSessions: vi.fn().mockResolvedValue({ sessions: [], total: 0, limit: 20, offset: 0 }),
     getSessionMessages: vi.fn(),
