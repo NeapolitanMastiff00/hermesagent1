@@ -1,17 +1,111 @@
-# Photon adapter worker
+# Photon Adapter Worker
 
-Private Node worker used by `plugins/platforms/photon/adapter.py` to call the
-Photon Spectrum TypeScript SDK (`spectrum-ts`).
+Do not run this process directly in normal use. It is a private child process
+started and supervised by `plugins/platforms/photon/adapter.py`; it is not a
+standalone service, CLI, webhook receiver, or local HTTP server.
 
-The Python adapter is the Hermes boundary. This worker only handles SDK calls
-over stdin/stdout JSON lines:
+This worker exists because Hermes is a Python application while Photon Spectrum
+currently exposes the runtime messaging SDK through Node/TypeScript packages.
+The Photon platform boundary inside Hermes remains the Python adapter. The
+worker is only the small Node runtime bridge that lets that adapter call
+`spectrum-ts` and subscribe to Spectrum inbound messages without moving Photon
+gateway logic into JavaScript.
 
-- subscribes to `app.messages`
-- emits normalized inbound Spectrum events to `adapter.py`
-- accepts send, typing, and shutdown commands from `adapter.py`
-- calls `space.send(...)` for outbound messages
+## How It Fits
 
-It does not expose HTTP endpoints, register webhooks, or manage tunnels.
+```text
+Hermes gateway
+  <in-process Python platform adapter API>
+plugins/platforms/photon/adapter.py
+  <private stdin/stdout newline-delimited JSON>
+plugins/platforms/photon/adapter_worker/index.mjs
+  <Photon Spectrum SDK: spectrum-ts + iMessage provider>
+Photon Spectrum
+```
+
+The gateway does not call this worker directly. The gateway loads the Photon
+Python adapter like any other Hermes messaging platform adapter. The adapter
+implements the Hermes-facing contract:
+
+- starts and stops the private worker
+- receives normalized SDK events and creates Hermes `MessageEvent` objects
+- sends outbound messages and returns Hermes `SendResult` objects
+- owns inbound dedupe, health/status, and current-home runtime state
+
+The worker owns only the Node/Spectrum side:
+
+- imports `spectrum-ts` and `spectrum-ts/providers/imessage`
+- creates the Spectrum app with `PHOTON_PROJECT_ID` and
+  `PHOTON_PROJECT_SECRET`
+- reads inbound messages from `app.messages`
+- normalizes low-level SDK message payloads before sending them to Python
+- resolves Spectrum spaces and calls `space.send(...)` for outbound text
+- emits SDK errors in the local worker protocol shape
+
+There are no Hermes-managed Photon webhooks, Cloudflare tunnels, public health
+checks, or local HTTP endpoints in the primary Photon runtime path.
+
+## Communication Protocols
+
+### Gateway To Photon Adapter
+
+Communication between the Hermes gateway and Photon is the normal in-process
+Python platform adapter interface. The gateway calls adapter lifecycle and
+send methods, and the adapter hands inbound `MessageEvent` objects back through
+Hermes gateway machinery.
+
+```text
+outbound: Hermes reply -> gateway -> PhotonAdapter.send(...) -> SendResult
+inbound:  PhotonAdapter.handle_message(MessageEvent) -> gateway session handling
+```
+
+### Photon Adapter To Worker
+
+Communication between `adapter.py` and this worker is newline-delimited JSON
+over the worker process stdin/stdout pipes. This is private local IPC, not HTTP.
+
+`adapter.py` sends commands on stdin:
+
+```json
+{"requestId":"...","type":"send","spaceId":"...","text":"..."}
+{"requestId":"...","type":"typing","spaceId":"..."}
+{"requestId":"...","type":"shutdown"}
+```
+
+The worker emits messages on stdout:
+
+```json
+{"type":"ready","pid":12345,"startedAt":"...","protocolVersion":1}
+{"type":"event","event":{"id":"...","space":{"id":"..."},"content":{"type":"text","text":"..."}}}
+{"type":"response","requestId":"...","ok":true,"data":{"messageId":"..."}}
+{"type":"response","requestId":"...","ok":false,"error":{"code":"...","message":"...","retryable":true}}
+{"type":"stream_error","error":{"code":"...","message":"...","retryable":true}}
+```
+
+### Worker To Photon Spectrum
+
+The worker talks to Photon Spectrum through the official Spectrum SDK packages:
+
+- `spectrum-ts`
+- `spectrum-ts/providers/imessage`
+
+Inbound delivery comes from the Spectrum app message stream:
+
+```js
+for await (const [space, message] of app.messages) {
+  // normalize and emit to adapter.py
+}
+```
+
+Outbound delivery resolves a Spectrum space and sends SDK text content:
+
+```js
+const result = await space.send(spectrumText(messageText));
+```
+
+Management mode also uses authenticated Spectrum project-user API calls for
+phone listing/add/remove operations, but that mode is separate from the normal
+gateway runtime path.
 
 ## Install
 
@@ -25,6 +119,17 @@ worker dependencies are missing.
 
 ## Runtime
 
-In normal use, do not run this process directly. The Hermes gateway loads the
-Photon Python adapter, and the adapter supervises this worker as a private child
-process.
+The normal runtime owner is the Hermes gateway:
+
+```text
+hermes gateway
+  -> loads PhotonAdapter
+  -> PhotonAdapter launches this worker
+  -> worker connects to Spectrum SDK
+```
+
+For debugging Photon runtime behavior, inspect the gateway log:
+
+```bash
+tail -f /Users/raysmacbookair/.hermes/logs/gateway.log
+```

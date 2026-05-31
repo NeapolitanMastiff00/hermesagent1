@@ -6,7 +6,8 @@ Subcommands:
 
     login              run the device-code OAuth flow
     setup              reconcile Photon setup for the fixed hermes-agent project
-    allow-phone        authorize another E.164 sender for Photon gateway use
+    phones             list/add/remove Photon project phones
+    allow-phone        low-level local sender authorization only
     status             show Photon setup/runtime invariant state
     reset              clear local Photon state, or --all to clear auth too
 """
@@ -27,6 +28,7 @@ from typing import Any, Optional
 from hermes_constants import get_hermes_home
 
 from . import auth as photon_auth
+from . import phone_management
 
 _ADAPTER_WORKER_DIR = Path(__file__).parent / "adapter_worker"
 _MIN_SPECTRUM_TS_VERSION = (1, 7, 2)
@@ -136,9 +138,28 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
 
     p_allow = subs.add_parser(
         "allow-phone",
-        help="Allow a phone number to control Hermes over Photon",
+        help="Authorize a phone locally only; does not create a Photon user",
     )
     p_allow.add_argument("phone", help=f"E.164 phone number (format: {_PHONE_FORMAT})")
+
+    p_phones = subs.add_parser("phones", help="Manage phones on the Photon project")
+    phone_subs = p_phones.add_subparsers(
+        dest="photon_phones_command",
+        required=True,
+        metavar="command",
+    )
+    phone_subs.add_parser("list", help="List Photon project phones")
+    p_phones_add = phone_subs.add_parser("add", help="Add a phone to Photon and Hermes access")
+    p_phones_add.add_argument("phone", type=_phone_arg, help=f"E.164 phone number (format: {_PHONE_FORMAT})")
+    p_phones_add.add_argument("-v", "--verbose", action="store_true",
+                              help="Show underlying Photon error details")
+    p_phones_remove = phone_subs.add_parser(
+        "remove",
+        help="Remove a phone from Photon and Hermes access",
+    )
+    p_phones_remove.add_argument("phone", type=_phone_arg, help=f"E.164 phone number (format: {_PHONE_FORMAT})")
+    p_phones_remove.add_argument("-v", "--verbose", action="store_true",
+                                 help="Show underlying Photon error details")
 
     subs.add_parser("status", help="Show Photon setup/runtime invariant state")
     p_reset = subs.add_parser("reset", help="Reset Photon setup state")
@@ -169,6 +190,8 @@ def dispatch(args: argparse.Namespace) -> int:
         return _cmd_setup(args)
     if sub == "allow-phone":
         return _cmd_allow_phone(args)
+    if sub == "phones":
+        return _cmd_phones(args)
     if sub == "status":
         return _cmd_status(args)
     if sub == "reset":
@@ -1035,6 +1058,9 @@ def _finalize_failed_invariant_logs(
     error: _FailedInvariant,
     ctx: _PhotonSetupContext,
 ) -> None:
+    if not ctx.verbose:
+        error.logs = {}
+        return
     _stream_setup_logs(ctx)
     if not error.logs:
         error.logs = _collect_relevant_log_tail(ctx)
@@ -1334,6 +1360,95 @@ def _cmd_allow_phone(args: argparse.Namespace) -> int:
     return 0 if _ensure_operator_phone_allowed(args.phone, explicit=True) else 1
 
 
+def _cmd_phones(args: argparse.Namespace) -> int:
+    sub = getattr(args, "photon_phones_command", None)
+    project_id, project_secret = photon_auth.load_project_credentials()
+    if not (project_id and project_secret):
+        print(
+            "Photon project credentials are missing — run "
+            f"`hermes photon setup {_PHONE_ARG_PLACEHOLDER}` first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if sub == "list":
+        try:
+            data = phone_management.list_phones(project_id, project_secret)
+        except phone_management.PhotonPhoneManagementError as e:
+            _print_phone_management_error("phones list", e, verbose=False)
+            return 1
+        users = _normalized_phone_users(data)
+        _print_phones_list(project_id, users)
+        return 0
+
+    if sub == "add":
+        phone = args.phone
+        try:
+            data = phone_management.add_phone(project_id, project_secret, phone)
+        except phone_management.PhotonPhoneManagementError as e:
+            _print_phone_management_error(
+                "phones add",
+                e,
+                verbose=bool(getattr(args, "verbose", False)),
+                phone=phone,
+            )
+            return 1
+        try:
+            _append_photon_allowed_user(phone)
+        except Exception as e:
+            print(
+                f"phones add partially completed: Photon user was created, "
+                f"but PHOTON_ALLOWED_USERS could not be updated: {e}",
+                file=sys.stderr,
+            )
+            return 1
+        user = _normalized_phone_user(data.get("user") if isinstance(data, dict) else {})
+        print(f"✓ added {phone} to Photon project {_FIXED_PROJECT_NAME}")
+        if user.get("assigned_phone_number"):
+            print(f"  assigned number : {user['assigned_phone_number']}")
+        print("  Hermes access   : authorized in PHOTON_ALLOWED_USERS")
+        if _truthy_env("PHOTON_ALLOW_ALL_USERS"):
+            print("  access note     : PHOTON_ALLOW_ALL_USERS=true is also open")
+        print("  Next: restart the gateway if it is already running:")
+        print("        hermes gateway restart")
+        return 0
+
+    if sub == "remove":
+        phone = args.phone
+        try:
+            data = phone_management.remove_phone(project_id, project_secret, phone)
+        except phone_management.PhotonPhoneManagementError as e:
+            _print_phone_management_error(
+                "phones remove",
+                e,
+                verbose=bool(getattr(args, "verbose", False)),
+                phone=phone,
+            )
+            return 1
+        try:
+            _remove_photon_allowed_user(phone)
+        except Exception as e:
+            print(
+                f"phones remove partially completed: Photon user was removed, "
+                f"but PHOTON_ALLOWED_USERS could not be updated: {e}",
+                file=sys.stderr,
+            )
+            return 1
+        user = _normalized_phone_user(data.get("user") if isinstance(data, dict) else {})
+        print(f"✓ removed {phone} from Photon project {_FIXED_PROJECT_NAME}")
+        if user.get("assigned_phone_number"):
+            print(f"  removed number : {user['assigned_phone_number']}")
+        print("  Hermes access  : removed from PHOTON_ALLOWED_USERS")
+        if _truthy_env("PHOTON_ALLOW_ALL_USERS"):
+            print("  access note    : PHOTON_ALLOW_ALL_USERS=true still allows all senders")
+        print("  Next: restart the gateway if it is already running:")
+        print("        hermes gateway restart")
+        return 0
+
+    print(f"unknown phones subcommand: {sub}", file=sys.stderr)
+    return 2
+
+
 def _ensure_operator_phone_allowed(phone: str, *, explicit: bool = False) -> bool:
     try:
         status = photon_auth.ensure_phone_allowed(phone)
@@ -1349,9 +1464,234 @@ def _ensure_operator_phone_allowed(phone: str, *, explicit: bool = False) -> boo
         print("  ✓ phone already authorized for Photon gateway access")
 
     if explicit:
+        print("  Note: allow-phone only updates local Hermes authorization.")
+        print("        To create a Photon project user, use:")
+        print(f"        hermes photon phones add {phone}")
         print("  Next: restart the gateway if it is already running:")
         print("        hermes gateway restart")
     return True
+
+
+def _phone_arg(value: str) -> str:
+    phone = str(value or "").strip()
+    if not photon_auth.E164_RE.match(phone):
+        raise argparse.ArgumentTypeError(
+            f"phone must be E.164 (format {_PHONE_FORMAT})"
+        )
+    return phone
+
+
+def _append_photon_allowed_user(phone: str) -> str:
+    phones = photon_auth.load_allowed_phone_numbers()
+    if phone in phones:
+        return "already_allowed"
+    phones.append(phone)
+    _save_allowed_users(phones)
+    return "added"
+
+
+def _remove_photon_allowed_user(phone: str) -> str:
+    phones = photon_auth.load_allowed_phone_numbers()
+    if phone not in phones:
+        return "not_present"
+    remaining = [item for item in phones if item != phone]
+    _save_allowed_users(remaining)
+    return "removed"
+
+
+def _save_allowed_users(phones: list[str]) -> None:
+    value = ",".join(dict.fromkeys(item.strip() for item in phones if item.strip()))
+    if not value:
+        _remove_env_value("PHOTON_ALLOWED_USERS")
+        return
+    try:
+        from hermes_cli.config import save_env_value  # type: ignore
+
+        save_env_value("PHOTON_ALLOWED_USERS", value)
+    except ImportError as exc:
+        raise RuntimeError(
+            "hermes_cli.config is required to save Photon gateway access"
+        ) from exc
+
+
+def _normalized_phone_users(data: Any) -> list[dict[str, Any]]:
+    if not isinstance(data, dict):
+        return []
+    users = data.get("users")
+    if not isinstance(users, list):
+        return []
+    return [_normalized_phone_user(user) for user in users if isinstance(user, dict)]
+
+
+def _normalized_phone_user(user: Any) -> dict[str, Any]:
+    if not isinstance(user, dict):
+        return {
+            "phone": "",
+            "assigned_phone_number": "",
+            "user_id": "",
+            "raw": {},
+        }
+    raw = user.get("raw") if isinstance(user.get("raw"), dict) else {}
+    phone = _first_user_string(
+        user.get("phone"),
+        user.get("phoneNumber"),
+        user.get("phone_number"),
+        user.get("submittedPhoneNumber"),
+        user.get("submitted_phone_number"),
+        raw.get("phoneNumber"),
+        raw.get("phone_number"),
+        raw.get("submittedPhoneNumber"),
+        raw.get("submitted_phone_number"),
+    )
+    assigned = _first_user_string(
+        user.get("assigned_phone_number"),
+        user.get("assignedPhoneNumber"),
+        user.get("assigned_number"),
+        user.get("assignedNumber"),
+        user.get("imessageNumber"),
+        user.get("iMessageNumber"),
+        user.get("photonNumber"),
+        raw.get("assignedPhoneNumber"),
+        raw.get("assigned_phone_number"),
+        raw.get("imessageNumber"),
+        raw.get("iMessageNumber"),
+        raw.get("photonNumber"),
+    )
+    user_id = _first_user_string(
+        user.get("user_id"),
+        user.get("id"),
+        user.get("userId"),
+        raw.get("id"),
+        raw.get("userId"),
+    )
+    return {
+        "phone": phone,
+        "assigned_phone_number": assigned,
+        "user_id": user_id,
+        "raw": raw or user,
+    }
+
+
+def _first_user_string(*values: Any) -> str:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _print_phones_list(project_id: str, users: list[dict[str, Any]]) -> None:
+    print("Photon phones")
+    print(f"  project name : {_FIXED_PROJECT_NAME}")
+    print(f"  project id   : {project_id}")
+    print(f"  access       : {_photon_sender_access_status()}")
+    if not users:
+        print("  users        : none")
+        return
+    print("  users:")
+    for user in users:
+        phone = user.get("phone") or "(unknown phone)"
+        assigned = user.get("assigned_phone_number") or "-"
+        user_id = user.get("user_id") or "-"
+        authorized = _phone_user_authorization_label(user)
+        print(
+            f"    - phone={phone}  assigned={assigned}  "
+            f"user={user_id}  authorized={authorized}"
+        )
+
+
+def _phone_user_authorization_label(user: dict[str, Any]) -> str:
+    if _truthy_env("PHOTON_ALLOW_ALL_USERS"):
+        return "yes (allow-all)"
+    if _truthy_env("GATEWAY_ALLOW_ALL_USERS"):
+        return "yes (gateway allow-all)"
+    allowed = set(photon_auth.load_allowed_phone_numbers())
+    if "*" in allowed:
+        return "yes (wildcard)"
+    candidates = {
+        str(user.get("phone") or "").strip(),
+        str(user.get("assigned_phone_number") or "").strip(),
+        str(user.get("user_id") or "").strip(),
+    }
+    return "yes" if candidates & allowed else "no"
+
+
+def _format_phones_summary(users: list[dict[str, Any]]) -> str:
+    normalized = [
+        _normalized_phone_user(photon_auth.normalize_user(user))
+        for user in users
+        if isinstance(user, dict)
+    ]
+    total = len(normalized)
+    if total == 0:
+        return "0 project users"
+    authorized = sum(
+        1 for user in normalized
+        if _phone_user_authorization_label(user).startswith("yes")
+    )
+    if _truthy_env("PHOTON_ALLOW_ALL_USERS"):
+        return f"{total} project user(s); access open via PHOTON_ALLOW_ALL_USERS"
+    if _truthy_env("GATEWAY_ALLOW_ALL_USERS"):
+        return f"{total} project user(s); access open via GATEWAY_ALLOW_ALL_USERS"
+    return f"{total} project user(s); {authorized} authorized in Hermes"
+
+
+def _print_phone_management_error(
+    command: str,
+    error: phone_management.PhotonPhoneManagementError,
+    *,
+    verbose: bool,
+    phone: str = "",
+) -> None:
+    if error.code == "PHONE_EXISTS":
+        print(
+            f"{command} failed: phone {phone or ''} already exists on "
+            f"the Photon project {_FIXED_PROJECT_NAME}.",
+            file=sys.stderr,
+        )
+    elif error.code == "PHONE_NOT_FOUND":
+        print(
+            f"{command} failed: phone {phone or ''} does not exist on "
+            f"the Photon project {_FIXED_PROJECT_NAME}.",
+            file=sys.stderr,
+        )
+    elif command == "phones add" and _phone_error_is_capacity(error):
+        print(
+            "phones add failed: Photon free plan shared-user limit reached.",
+            file=sys.stderr,
+        )
+        print(
+            "  Upgrade path: open https://app.photon.codes/dashboard, "
+            f"select project {_FIXED_PROJECT_NAME!r}, then go to "
+            "Billing -> Upgrade plan.",
+            file=sys.stderr,
+        )
+    else:
+        print(f"{command} failed: {error.message}", file=sys.stderr)
+
+    if verbose and (error.detail or error.status or error.code):
+        print("  Photon detail:", file=sys.stderr)
+        print(f"    code   : {error.code}", file=sys.stderr)
+        if error.status:
+            print(f"    status : {error.status}", file=sys.stderr)
+        if error.detail:
+            print(f"    detail : {_short_error(error.detail)}", file=sys.stderr)
+
+
+def _phone_error_is_capacity(error: phone_management.PhotonPhoneManagementError) -> bool:
+    text = f"{error.code} {error.message} {error.detail}".lower()
+    markers = (
+        "limit",
+        "quota",
+        "capacity",
+        "maxsharedusers",
+        "max shared users",
+        "maximum number of shared users",
+        "shared-line",
+        "shared line",
+        "too many users",
+        "over plan",
+    )
+    return any(marker in text for marker in markers)
 
 
 def _create_and_store_project(token: str, *, name: str, source: str) -> tuple[str, str]:
@@ -1538,17 +1878,19 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     assigned_phone = _get_env_value(_PHOTON_ASSIGNED_PHONE_ENV) or "not recorded"
     project_id, project_secret = photon_auth.load_project_credentials()
     spectrum_status = "✗ missing Photon project credentials"
+    phones_summary = "✗ missing Photon project credentials"
     if project_id and project_secret:
         try:
             users = photon_auth.list_project_users(project_id, project_secret)
-            _ = users
             spectrum_status = "✓ valid"
+            phones_summary = _format_phones_summary(users)
         except Exception as e:
             status = _http_status(e)
             if status:
                 spectrum_status = f"✗ invalid or unreachable (HTTP {status})"
             else:
                 spectrum_status = f"✗ invalid or unreachable ({_short_error(str(e))})"
+            phones_summary = "unavailable while Spectrum credentials are invalid"
     print(f"  Hermes home         : {ctx.hermes_home}")
     print(f"  env path            : {ctx.env_path}")
     print(f"  dashboard auth      : {_dashboard_token_status()}")
@@ -1557,6 +1899,7 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     print(f"  project id          : {project_id or '✗ missing'}")
     print(f"  operator phone      : {operator_phone}")
     print(f"  assigned number     : {assigned_phone}")
+    print(f"  phones summary      : {phones_summary}")
     print("  gateway lifecycle   : managed by Hermes core")
     print(f"  node binary         : {node_bin or '✗ missing (install Node 20.18.1+)'}")
     print(f"  adapter deps        : {adapter_deps_status}")

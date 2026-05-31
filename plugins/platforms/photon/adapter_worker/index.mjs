@@ -15,11 +15,22 @@
 //     {requestId, type:"send", spaceId, text, replyTo?}
 //     {requestId, type:"typing", spaceId}
 //     {requestId, type:"shutdown"}
+//
+// Management mode:
+//   node index.mjs --management
+//   stdin JSON lines:
+//     {requestId, type:"phones_list"}
+//     {requestId, type:"phones_add", phone}
+//     {requestId, type:"phones_remove", phone}
 
 import readline from "node:readline";
 
 const projectId = process.env.PHOTON_PROJECT_ID;
 const projectSecret = process.env.PHOTON_PROJECT_SECRET;
+const managementMode =
+  process.argv.includes("--management") ||
+  process.env.PHOTON_WORKER_MODE === "management";
+const E164_RE = /^\+[1-9]\d{6,14}$/;
 
 function emit(payload) {
   process.stdout.write(JSON.stringify(payload) + "\n");
@@ -110,6 +121,297 @@ function firstString(...values) {
     }
   }
   return "";
+}
+
+function normalizePhoneUser(user) {
+  const profile = user?.profile && typeof user.profile === "object" ? user.profile : {};
+  const raw = user?.raw && typeof user.raw === "object" ? user.raw : {};
+  const phone = firstString(
+    user?.phoneNumber,
+    user?.phone_number,
+    user?.phone,
+    user?.submittedPhoneNumber,
+    user?.submitted_phone_number,
+    profile.phoneNumber,
+    profile.phone_number,
+    profile.submittedPhoneNumber,
+    profile.submitted_phone_number,
+    raw.phoneNumber,
+    raw.phone_number,
+    raw.submittedPhoneNumber,
+    raw.submitted_phone_number,
+  );
+  const assignedPhoneNumber = firstString(
+    user?.assignedPhoneNumber,
+    user?.assigned_phone_number,
+    user?.assignedNumber,
+    user?.assigned_number,
+    user?.imessageNumber,
+    user?.iMessageNumber,
+    user?.imessage_number,
+    user?.photonNumber,
+    user?.photon_number,
+    profile.assignedPhoneNumber,
+    profile.assigned_phone_number,
+    profile.imessageNumber,
+    profile.iMessageNumber,
+    profile.imessage_number,
+    profile.photonNumber,
+    profile.photon_number,
+    raw.assignedPhoneNumber,
+    raw.assigned_phone_number,
+    raw.imessageNumber,
+    raw.iMessageNumber,
+    raw.imessage_number,
+    raw.photonNumber,
+    raw.photon_number,
+  );
+  const phoneNumbers = [...new Set([phone, assignedPhoneNumber].filter((value) => E164_RE.test(value)))];
+  return {
+    phone,
+    assigned_phone_number: assignedPhoneNumber,
+    user_id: firstString(user?.id, user?.userId, user?.user_id, profile.id),
+    phone_numbers: phoneNumbers,
+    raw: plain(user),
+  };
+}
+
+function phoneMatches(user, phone) {
+  const normalized = normalizePhoneUser(user);
+  return (
+    normalized.phone === phone ||
+    normalized.assigned_phone_number === phone ||
+    normalized.phone_numbers.includes(phone)
+  );
+}
+
+function basicAuthHeader() {
+  return `Basic ${Buffer.from(`${projectId}:${projectSecret}`, "utf8").toString("base64")}`;
+}
+
+function spectrumHost() {
+  return (
+    process.env.PHOTON_API_HOST ||
+    process.env.SPECTRUM_CLOUD_URL ||
+    "https://spectrum.photon.codes"
+  ).replace(/\/+$/, "");
+}
+
+class SpectrumManagementError extends Error {
+  constructor(message, { code = "MANAGEMENT_ERROR", status, detail, retryable = false } = {}) {
+    super(message);
+    this.name = "SpectrumManagementError";
+    this.code = code;
+    this.status = status;
+    this.detail = detail || "";
+    this.retryable = retryable;
+  }
+}
+
+async function spectrumRequest(path, init = {}) {
+  const headers = {
+    Authorization: basicAuthHeader(),
+    ...(init.headers || {}),
+  };
+  const response = await fetch(`${spectrumHost()}${path}`, {
+    ...init,
+    headers,
+  });
+  const textBody = await response.text();
+  let body = {};
+  if (textBody) {
+    try {
+      body = JSON.parse(textBody);
+    } catch {
+      body = {};
+    }
+  }
+  if (!response.ok) {
+    const message = firstString(
+      body?.message,
+      body?.error,
+      body?.detail,
+      textBody,
+      response.statusText,
+    );
+    throw new SpectrumManagementError(message || "Spectrum management request failed", {
+      code: firstString(body?.code, body?.errorCode) || `HTTP_${response.status}`,
+      status: response.status,
+      detail: textBody,
+      retryable: response.status === 408 || response.status === 429 || response.status >= 500,
+    });
+  }
+  if (body && body.succeed === false) {
+    throw new SpectrumManagementError(
+      firstString(body.message, body.error, body.detail) || "Spectrum returned succeed=false",
+      {
+        code: firstString(body.code, body.errorCode) || "SPECTRUM_REJECTED",
+        status: response.status,
+        detail: textBody,
+        retryable: false,
+      },
+    );
+  }
+  return body?.data ?? body ?? {};
+}
+
+function userItems(data) {
+  if (Array.isArray(data)) {
+    return data.filter((item) => item && typeof item === "object");
+  }
+  if (data?.users && Array.isArray(data.users)) {
+    return data.users.filter((item) => item && typeof item === "object");
+  }
+  if (data?.items && Array.isArray(data.items)) {
+    return data.items.filter((item) => item && typeof item === "object");
+  }
+  if (data?.results && Array.isArray(data.results)) {
+    return data.results.filter((item) => item && typeof item === "object");
+  }
+  return [];
+}
+
+async function listPhoneUsers() {
+  const data = await spectrumRequest(`/projects/${encodeURIComponent(projectId)}/users/`);
+  return userItems(data).map((user) => normalizePhoneUser(user));
+}
+
+function validateManagementPhone(phone) {
+  if (typeof phone !== "string" || !E164_RE.test(phone.trim())) {
+    throw new SpectrumManagementError(
+      "phone must be E.164 (format +<country-code><number>)",
+      { code: "BAD_PHONE", retryable: false },
+    );
+  }
+  return phone.trim();
+}
+
+async function handleManagementCommand(command) {
+  const requestId = command.requestId;
+  try {
+    if (command.type === "phones_list") {
+      const users = await listPhoneUsers();
+      emit({
+        type: "response",
+        requestId,
+        ok: true,
+        data: { project_id: projectId, users },
+      });
+      return;
+    }
+
+    if (command.type === "phones_add") {
+      const phone = validateManagementPhone(command.phone);
+      const existing = (await listPhoneUsers()).find((user) => phoneMatches(user, phone));
+      if (existing) {
+        throw new SpectrumManagementError(
+          `phone ${phone} already exists on this Photon project`,
+          { code: "PHONE_EXISTS", retryable: false },
+        );
+      }
+      const data = await spectrumRequest(`/projects/${encodeURIComponent(projectId)}/users/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "shared", phoneNumber: phone }),
+      });
+      const user = normalizePhoneUser(data);
+      emit({
+        type: "response",
+        requestId,
+        ok: true,
+        data: { project_id: projectId, user },
+      });
+      return;
+    }
+
+    if (command.type === "phones_remove") {
+      const phone = validateManagementPhone(command.phone);
+      const existing = (await listPhoneUsers()).find((user) => phoneMatches(user, phone));
+      if (!existing) {
+        throw new SpectrumManagementError(
+          `phone ${phone} does not exist on this Photon project`,
+          { code: "PHONE_NOT_FOUND", retryable: false },
+        );
+      }
+      if (!existing.user_id) {
+        throw new SpectrumManagementError(
+          `phone ${phone} exists but Photon did not return a user id`,
+          { code: "MISSING_USER_ID", retryable: false },
+        );
+      }
+      await spectrumRequest(
+        `/projects/${encodeURIComponent(projectId)}/users/${encodeURIComponent(existing.user_id)}/`,
+        { method: "DELETE" },
+      );
+      emit({
+        type: "response",
+        requestId,
+        ok: true,
+        data: { project_id: projectId, user: existing },
+      });
+      return;
+    }
+
+    if (command.type === "shutdown") {
+      emit({ type: "response", requestId, ok: true, data: { stopping: true } });
+      return;
+    }
+
+    throw new SpectrumManagementError(`unknown command ${command.type}`, {
+      code: "BAD_PAYLOAD",
+      retryable: false,
+    });
+  } catch (error) {
+    emit({
+      type: "response",
+      requestId,
+      ok: false,
+      error: managementErrorPayload(error),
+    });
+  }
+}
+
+function managementErrorPayload(error) {
+  const code = String(error?.code || error?.name || "MANAGEMENT_ERROR");
+  const message = String(error?.message || error || "Photon management error");
+  return {
+    code,
+    message,
+    detail: String(error?.detail || ""),
+    status: typeof error?.status === "number" ? error.status : undefined,
+    retryable: Boolean(error?.retryable ?? isRetryableError(error, message, code)),
+  };
+}
+
+async function runManagementWorker() {
+  emit({
+    type: "ready",
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    protocolVersion: 1,
+    mode: "management",
+  });
+  const managementRl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of managementRl) {
+    if (!line.trim()) {
+      continue;
+    }
+    let command;
+    try {
+      command = JSON.parse(line);
+    } catch {
+      emit({
+        type: "error",
+        error: {
+          code: "BAD_JSON",
+          message: "invalid worker command JSON",
+          retryable: false,
+        },
+      });
+      continue;
+    }
+    await handleManagementCommand(command);
+  }
 }
 
 function normalizeContent(message) {
@@ -229,6 +531,11 @@ if (!projectId || !projectSecret) {
     },
   });
   process.exit(2);
+}
+
+if (managementMode) {
+  await runManagementWorker();
+  process.exit(0);
 }
 
 let Spectrum;

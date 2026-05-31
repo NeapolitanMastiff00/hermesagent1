@@ -50,6 +50,12 @@ Setup will:
 - install adapter module dependencies when needed
 - enable `platforms.photon.enabled=true`
 
+`PHOTON_OPERATOR_PHONE` and `PHOTON_ASSIGNED_PHONE_NUMBER` are last-setup/status
+metadata. They are not used to route replies and are not the multi-phone source
+of truth. Photon replies are sent back to the inbound Spectrum space, while
+runtime authorization is controlled by `PHOTON_ALLOWED_USERS` and
+`PHOTON_ALLOW_ALL_USERS`.
+
 After setup, start or restart the Hermes gateway. The gateway loads
 `plugins/platforms/photon/adapter.py`, and the adapter starts the private SDK
 worker and subscribes to inbound Spectrum events.
@@ -59,14 +65,40 @@ worker and subscribes to inbound Spectrum events.
 ```bash
 hermes photon login
 hermes photon setup +15105550123
-hermes photon quick-setup --phone +15105550123
-hermes photon allow-phone +15105550123
+hermes photon phones list
+hermes photon phones add +15105550124
+hermes photon phones remove +15105550124
 hermes photon status
 hermes photon reset
 hermes photon reset --all
 ```
 
-`quick-setup` is a compatibility alias for `setup`.
+`hermes photon allow-phone <phone>` remains a low-level local authorization
+command. It only edits Hermes sender access and does not create a Photon project
+user, so prefer `hermes photon phones add <phone>` for multi-phone setup.
+
+## Phone Management
+
+```bash
+hermes photon phones list
+hermes photon phones add +15105550124
+hermes photon phones remove +15105550124
+```
+
+`phones list` shows every active phone/user configured on the fixed
+`hermes-agent` Photon project, including submitted phone, assigned
+Photon/iMessage number when known, user ID, and Hermes authorization state.
+
+`phones add` creates the Photon project user first, then appends the phone to
+`PHOTON_ALLOWED_USERS`. If the phone already exists on the Photon project, the
+command fails clearly and does not duplicate local authorization state.
+
+`phones remove` removes the Photon project user first, then removes the phone
+from `PHOTON_ALLOWED_USERS`. If the phone does not exist on the Photon project,
+the command fails clearly and does not modify local authorization state.
+
+When `PHOTON_ALLOW_ALL_USERS=true`, access remains open even after removing a
+phone from `PHOTON_ALLOWED_USERS`; `phones list` and `status` make that visible.
 
 ## Status
 
@@ -82,6 +114,7 @@ Status shows:
 - fixed project name and project ID
 - operator phone
 - assigned Photon/iMessage number when Photon returns one
+- concise phones summary
 - adapter module dependency state
 - adapter runtime health
 - authorized sender state

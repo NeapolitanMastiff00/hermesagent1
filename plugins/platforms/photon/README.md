@@ -23,8 +23,8 @@ Setup reconciles:
 1. Photon dashboard login.
 2. Exact `hermes-agent` project lookup or creation.
 3. Spectrum project credentials for the current Hermes home.
-4. Operator phone user lookup or creation.
-5. `PHOTON_ALLOWED_USERS` for the operator phone unless access is open.
+4. The first phone that can message this Hermes agent.
+5. Hermes authorization for that phone unless access is open.
 6. Private adapter-worker dependencies.
 7. `platforms.photon.enabled=true` in `config.yaml`.
 
@@ -35,25 +35,37 @@ adapter and subscribe to Spectrum events. Then check status:
 hermes photon status
 ```
 
-The supported setup path tracks one operator phone and one assigned Photon
-number for the current Hermes home. Running setup with a different phone
-reconciles that phone and updates the local operator/assigned-number state.
+Photon supports multiple phones on the same `hermes-agent` project. Each phone
+can message the same Hermes agent, and direct-message conversations stay
+isolated by Spectrum conversation space so replies go back to the right phone.
+
+Use explicit phone management to add, list, or remove authorized phones:
+
+```bash
+hermes photon phones list
+hermes photon phones add '+<country-code><number>'
+hermes photon phones remove '+<country-code><number>'
+```
 
 ## Runtime Flow
 
 ```mermaid
 flowchart LR
     subgraph inbound["Inbound"]
+        direction TB
         A["Photon Spectrum SDK stream"] --> B["Private Node SDK worker"]
         B --> C["adapter.py"]
         C --> D["Hermes gateway MessageEvent"]
     end
 
     subgraph outbound["Outbound"]
+        direction TB
         E["Hermes gateway reply"] --> F["adapter.py"]
         F --> G["Private Node SDK worker"]
         G --> H["Photon Spectrum SDK send"]
     end
+
+    D ~~~ E
 ```
 
 `plugins/platforms/photon/adapter.py` is the Hermes boundary. It owns Spectrum
@@ -76,11 +88,20 @@ The adapter writes runtime state to:
 # Authenticate with Photon.
 hermes photon login
 
-# Configure the fixed hermes-agent project for your operator phone.
+# Configure the fixed hermes-agent project with your first phone.
 hermes photon setup '+<country-code><number>'
 
 # Show project, credential, adapter, and sender-access state.
 hermes photon status
+
+# List every phone/user on the fixed hermes-agent project.
+hermes photon phones list
+
+# Add a phone as a Photon project user and authorize it in Hermes.
+hermes photon phones add '+<country-code><number>'
+
+# Remove a phone from Photon and deauthorize it in Hermes.
+hermes photon phones remove '+<country-code><number>'
 
 # Clear local Photon project/runtime identity.
 hermes photon reset
@@ -94,13 +115,12 @@ hermes photon projects list
 
 ## Important Environment
 
-Setup writes these values to the current Hermes home:
+Setup and phone-management commands write these values to the current Hermes
+home:
 
 ```text
 PHOTON_PROJECT_ID
 PHOTON_PROJECT_SECRET
-PHOTON_OPERATOR_PHONE
-PHOTON_ASSIGNED_PHONE_NUMBER
 PHOTON_ALLOWED_USERS
 ```
 
