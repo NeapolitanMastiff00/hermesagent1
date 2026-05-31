@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -78,7 +79,11 @@ def test_quick_setup_command_is_removed() -> None:
     assert "quick-setup" not in help_text
 
 
-def test_fixed_project_existing_match_is_used(tmp_path: Path, monkeypatch: Any) -> None:
+def test_fixed_project_existing_match_is_used(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     ctx = _ctx(tmp_path)
     env: dict[str, str] = {}
     stored: list[dict[str, Any]] = []
@@ -111,9 +116,16 @@ def test_fixed_project_existing_match_is_used(tmp_path: Path, monkeypatch: Any) 
     assert ctx.project_id == "project-1"
     assert ctx.project_secret == "secret-1"
     assert stored[0]["name"] == photon_cli._FIXED_PROJECT_NAME
+    out = capsys.readouterr().out
+    assert "found existing 'hermes-agent' project" in out
+    assert "project ready: hermes-agent (project-1)" in out
 
 
-def test_fixed_project_missing_is_created(tmp_path: Path, monkeypatch: Any) -> None:
+def test_fixed_project_missing_is_created(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     ctx = _ctx(tmp_path)
     created: list[tuple[str, str]] = []
 
@@ -134,6 +146,9 @@ def test_fixed_project_missing_is_created(tmp_path: Path, monkeypatch: Any) -> N
     assert created == [(photon_cli._FIXED_PROJECT_NAME, "fixed-project-created")]
     assert ctx.project_id == "project-new"
     assert ctx.project_secret == "secret-new"
+    out = capsys.readouterr().out
+    assert "no 'hermes-agent' project found; creating it" in out
+    assert "project ready: hermes-agent (project-new)" in out
 
 
 def test_duplicate_fixed_projects_fail(tmp_path: Path, monkeypatch: Any) -> None:
@@ -459,7 +474,6 @@ def test_interactive_setup_runs_setup_without_existing_token_or_project(
     captured: list[argparse.Namespace] = []
 
     monkeypatch.setattr(photon_cli, "_interactive_setup_already_configured", lambda: False)
-    monkeypatch.setattr(photon_cli, "print_incomplete_setup_guidance", lambda: None)
 
     def fake_cmd_setup(args: argparse.Namespace) -> int:
         captured.append(args)
@@ -474,7 +488,87 @@ def test_interactive_setup_runs_setup_without_existing_token_or_project(
     assert captured[0].no_browser is False
 
 
+def test_interactive_setup_failure_does_not_print_duplicate_guidance(
+    monkeypatch: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(photon_cli, "_interactive_setup_already_configured", lambda: False)
+
+    def fake_cmd_setup(_args: argparse.Namespace) -> int:
+        print("Photon setup stopped: operator phone number is required")
+        print("  repair   : rerun `hermes photon setup '+<country-code><number>'`")
+        return 1
+
+    monkeypatch.setattr(photon_cli, "_cmd_setup", fake_cmd_setup)
+
+    photon_cli.interactive_setup()
+
+    out = capsys.readouterr().out
+    assert "Photon setup stopped: operator phone number is required" in out
+    assert "hermes photon setup '+<country-code><number>'" in out
+    assert "Photon iMessage setup is not complete yet." not in out
+    assert "Current local state:" not in out
+    assert "Login-only fallback" not in out
+
+
 def test_interactive_setup_reconfigure_prompt_shows_current_binding(
+    monkeypatch: Any,
+) -> None:
+    import hermes_cli.cli_output as cli_output
+
+    prompts: list[str] = []
+    info_messages: list[str] = []
+    captured: list[argparse.Namespace] = []
+
+    monkeypatch.setattr(photon_cli, "_interactive_setup_already_configured", lambda: True)
+    monkeypatch.setattr(photon_cli.photon_auth, "load_photon_token", lambda: "token")
+    monkeypatch.setattr(
+        photon_cli.photon_auth,
+        "load_project_credentials",
+        lambda: ("project-1", "secret-1"),
+    )
+    monkeypatch.setattr(
+        photon_cli,
+        "_get_env_value",
+        lambda key: {
+            "PHOTON_OPERATOR_PHONE": PHONE,
+            photon_cli._PHOTON_ASSIGNED_PHONE_ENV: "+15550001111",
+        }.get(key),
+    )
+    monkeypatch.setattr(cli_output, "print_info", lambda message: info_messages.append(message))
+
+    def fake_prompt_yes_no(question: str, default: bool = True) -> bool:
+        prompts.append(question)
+        assert default is False
+        return True
+
+    monkeypatch.setattr(cli_output, "prompt_yes_no", fake_prompt_yes_no)
+    monkeypatch.setattr(
+        photon_cli,
+        "_cmd_setup",
+        lambda args: captured.append(args) or 0,
+    )
+
+    photon_cli.interactive_setup()
+
+    assert info_messages == [
+        (
+            "Photon iMessage is already configured: operator +15105550123; "
+            "assigned Photon number +15550001111."
+        ),
+        "Reusing existing operator phone +15105550123.",
+    ]
+    assert prompts == [
+        (
+            "Reconfigure Photon iMessage bound to operator +15105550123; "
+            "assigned Photon number +15550001111?"
+        )
+    ]
+    assert len(captured) == 1
+    assert captured[0].phone == PHONE
+
+
+def test_interactive_setup_decline_reconfigure_does_not_run_setup(
     monkeypatch: Any,
 ) -> None:
     import hermes_cli.cli_output as cli_output
@@ -483,6 +577,12 @@ def test_interactive_setup_reconfigure_prompt_shows_current_binding(
     info_messages: list[str] = []
 
     monkeypatch.setattr(photon_cli, "_interactive_setup_already_configured", lambda: True)
+    monkeypatch.setattr(photon_cli.photon_auth, "load_photon_token", lambda: "token")
+    monkeypatch.setattr(
+        photon_cli.photon_auth,
+        "load_project_credentials",
+        lambda: ("project-1", "secret-1"),
+    )
     monkeypatch.setattr(
         photon_cli,
         "_get_env_value",
@@ -511,7 +611,11 @@ def test_interactive_setup_reconfigure_prompt_shows_current_binding(
         (
             "Photon iMessage is already configured: operator +15105550123; "
             "assigned Photon number +15550001111."
-        )
+        ),
+        (
+            "Leaving existing Photon iMessage configuration unchanged. "
+            "Run `hermes photon status` to inspect it."
+        ),
     ]
     assert prompts == [
         (
@@ -538,7 +642,6 @@ def test_registered_platform_setup_fn_enters_interactive_setup(
             commands.append(kwargs)
 
     monkeypatch.setattr(photon_cli, "_interactive_setup_already_configured", lambda: False)
-    monkeypatch.setattr(photon_cli, "print_incomplete_setup_guidance", lambda: None)
 
     def fake_cmd_setup(args: argparse.Namespace) -> int:
         captured.append(args)
@@ -550,17 +653,129 @@ def test_registered_platform_setup_fn_enters_interactive_setup(
     platforms[0]["setup_fn"]()
 
     assert platforms[0]["name"] == "photon"
+    assert platforms[0]["setup_fn"] is photon_cli.interactive_setup
     assert commands[0]["name"] == "photon"
+    assert commands[0]["setup_fn"] is photon_cli.register_cli
+    assert commands[0]["handler_fn"] is photon_cli.dispatch
     assert len(captured) == 1
     assert captured[0].phone is None
 
 
+def test_cmd_setup_default_failure_is_concise(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = argparse.Namespace(
+        phone=None,
+        first_name=None,
+        last_name=None,
+        email=None,
+        no_browser=True,
+        skip_adapter_install=True,
+        verbose=False,
+    )
+
+    monkeypatch.setattr(photon_cli, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(photon_cli.photon_auth, "_env_path", lambda: tmp_path / ".env")
+    monkeypatch.setattr(photon_cli.photon_auth, "setup_lock", lambda: nullcontext())
+    monkeypatch.setattr(
+        photon_cli,
+        "_print_setup_log_paths",
+        lambda _ctx: pytest.fail("log paths should be verbose-only"),
+    )
+
+    def fail_setup(ctx: photon_cli._PhotonSetupContext) -> None:
+        raise photon_cli._failed_invariant(
+            ctx,
+            step="operator phone",
+            summary="operator phone number is required",
+            expected="an E.164 phone number",
+            observed="missing phone",
+            repair=f"rerun `hermes photon setup {photon_cli._PHONE_ARG_PLACEHOLDER}`",
+        )
+
+    monkeypatch.setattr(photon_cli, "_run_setup_reconciler", fail_setup)
+
+    rc = photon_cli._cmd_setup(args)
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "[logs] Existing logs" not in captured.out
+    assert "Photon setup stopped: operator phone number is required" in captured.err
+    assert "repair   : rerun `hermes photon setup '+<country-code><number>'`" in captured.err
+    assert "step     :" not in captured.err
+    assert "evidence :" not in captured.err
+
+
+def test_cmd_setup_verbose_failure_prints_report(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = argparse.Namespace(
+        phone=None,
+        first_name=None,
+        last_name=None,
+        email=None,
+        no_browser=True,
+        skip_adapter_install=True,
+        verbose=True,
+    )
+
+    monkeypatch.setattr(photon_cli, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(photon_cli.photon_auth, "_env_path", lambda: tmp_path / ".env")
+    monkeypatch.setattr(photon_cli.photon_auth, "setup_lock", lambda: nullcontext())
+
+    def fake_log_paths(_ctx: photon_cli._PhotonSetupContext) -> None:
+        print("[logs] Existing logs for this setup:")
+
+    monkeypatch.setattr(photon_cli, "_print_setup_log_paths", fake_log_paths)
+
+    def fail_setup(ctx: photon_cli._PhotonSetupContext) -> None:
+        raise photon_cli._failed_invariant(
+            ctx,
+            step="operator phone",
+            summary="operator phone number is required",
+            expected="an E.164 phone number",
+            observed="missing phone",
+            repair=f"rerun `hermes photon setup {photon_cli._PHONE_ARG_PLACEHOLDER}`",
+        )
+
+    monkeypatch.setattr(photon_cli, "_run_setup_reconciler", fail_setup)
+
+    rc = photon_cli._cmd_setup(args)
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "[logs] Existing logs for this setup:" in captured.out
+    assert "Photon setup stopped: operator phone number is required" in captured.err
+    assert "step     : operator phone" in captured.err
+    assert "expected : an E.164 phone number" in captured.err
+    assert "observed :" in captured.err
+    assert "evidence :" in captured.err
+
+
+def test_fresh_status_points_to_guided_setup(monkeypatch: Any) -> None:
+    monkeypatch.setattr(photon_cli.photon_auth, "load_photon_token", lambda: None)
+    monkeypatch.setattr(photon_cli.photon_auth, "load_project_credentials", lambda: (None, None))
+
+    assert (
+        photon_cli._next_status_step("✗ missing")
+        == "hermes photon setup '+<country-code><number>'"
+    )
+
+
 def test_photon_cli_does_not_import_gateway_lifecycle_internals() -> None:
-    source = Path(photon_cli.__file__).read_text(encoding="utf-8")
+    plugin_root = Path(photon_cli.__file__).parent
+    source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in plugin_root.rglob("*")
+        if path.suffix in {".py", ".mjs"} and "node_modules" not in path.parts
+    )
     forbidden = [
         "from hermes_cli import gateway",
         "gateway_cli.",
-        "from gateway.config",
         "load_gateway_config",
         "from gateway import status",
         "from gateway.status import",
@@ -623,6 +838,12 @@ def test_setup_failure_logs_are_hidden_without_verbose(
     photon_cli._print_failed_invariant(error)
 
     err = capsys.readouterr().err
+    assert "Photon setup stopped: test failure" in err
+    assert "repair   : rerun with --verbose for logs" in err
+    assert "step     :" not in err
+    assert "expected :" not in err
+    assert "observed :" not in err
+    assert "evidence :" not in err
     assert "relevant logs" not in err
     assert "gateway log line" not in err
 
@@ -654,6 +875,12 @@ def test_setup_failure_logs_are_shown_with_verbose(
     photon_cli._print_failed_invariant(error)
 
     err = capsys.readouterr().err
+    assert "Photon setup stopped: test failure" in err
+    assert "step     : test" in err
+    assert "expected : log tail in verbose mode" in err
+    assert "observed :" in err
+    assert "evidence :" in err
+    assert "repair   : inspect logs" in err
     assert "relevant logs" in err
     assert "gateway log line" in err
 

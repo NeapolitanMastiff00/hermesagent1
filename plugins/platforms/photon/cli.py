@@ -94,6 +94,7 @@ class _FailedInvariant(RuntimeError):
         evidence: dict[str, Any],
         repair: str,
         logs: Optional[dict[str, list[str]]] = None,
+        verbose: bool = False,
     ) -> None:
         super().__init__(summary)
         self.step = step
@@ -103,6 +104,7 @@ class _FailedInvariant(RuntimeError):
         self.evidence = evidence
         self.repair = repair
         self.logs = logs or {}
+        self.verbose = verbose
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +252,8 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     print(title)
     print("─" * len(title))
     ctx = _PhotonSetupContext.from_args(args)
-    _print_setup_log_paths(ctx)
+    if ctx.verbose:
+        _print_setup_log_paths(ctx)
     _init_log_offsets(ctx)
 
     try:
@@ -1168,12 +1171,17 @@ def _failed_invariant(
         observed=observed,
         evidence=merged,
         repair=repair,
+        verbose=ctx.verbose,
     )
 
 
 def _print_failed_invariant(error: _FailedInvariant) -> None:
     print("", file=sys.stderr)
     print(f"Photon setup stopped: {error.summary}", file=sys.stderr)
+    if not error.verbose:
+        print(f"  repair   : {error.repair}", file=sys.stderr)
+        return
+
     print(f"  step     : {error.step}", file=sys.stderr)
     print(f"  expected : {error.expected}", file=sys.stderr)
     print("  observed :", file=sys.stderr)
@@ -1232,6 +1240,7 @@ def interactive_setup() -> None:
     """Entry point used by `hermes setup gateway` when Photon is selected."""
     from hermes_cli.cli_output import print_info, prompt_yes_no
 
+    setup_phone = None
     if _interactive_setup_already_configured():
         binding = _interactive_setup_binding_summary()
         print_info(f"Photon iMessage is already configured: {binding}.")
@@ -1239,10 +1248,17 @@ def interactive_setup() -> None:
             f"Reconfigure Photon iMessage bound to {binding}?",
             False,
         ):
+            print_info(
+                "Leaving existing Photon iMessage configuration unchanged. "
+                "Run `hermes photon status` to inspect it."
+            )
             return
+        setup_phone = (_get_env_value("PHOTON_OPERATOR_PHONE") or "").strip() or None
+        if setup_phone:
+            print_info(f"Reusing existing operator phone {setup_phone}.")
 
     args = argparse.Namespace(
-        phone=None,
+        phone=setup_phone,
         first_name=None,
         last_name=None,
         email=None,
@@ -1250,9 +1266,7 @@ def interactive_setup() -> None:
         skip_adapter_install=False,
         verbose=False,
     )
-    rc = _cmd_setup(args)
-    if rc != 0:
-        print_incomplete_setup_guidance()
+    _cmd_setup(args)
 
 
 def _interactive_setup_already_configured() -> bool:
@@ -1281,26 +1295,6 @@ def _interactive_setup_binding_summary() -> str:
     if assigned_phone:
         return f"assigned Photon number {assigned_phone}"
     return "this Hermes profile"
-
-
-def print_incomplete_setup_guidance() -> None:
-    """Print explicit next steps when Photon setup did not finish."""
-    print()
-    print("Photon iMessage setup is not complete yet.")
-    project_id, project_secret = photon_auth.load_project_credentials()
-    if (
-        not photon_auth.load_photon_token()
-        and not (project_id and project_secret)
-    ):
-        print("  Guided setup:")
-        print(f"        hermes photon setup {_PHONE_ARG_PLACEHOLDER}")
-    else:
-        print("  Guided setup:")
-        print(f"        hermes photon setup {_PHONE_ARG_PLACEHOLDER}")
-    print("  Check exact status and next step:")
-    print("        hermes photon status")
-    print("  Docs:")
-    print(f"        {_docs_paths()}")
 
 
 def _dashboard_url() -> str:
@@ -2221,7 +2215,7 @@ def _next_status_step(
 ) -> str:
     project_id, project_secret = photon_auth.load_project_credentials()
     if not photon_auth.load_photon_token() and not (project_id and project_secret):
-        return "hermes photon login"
+        return f"hermes photon setup {_PHONE_ARG_PLACEHOLDER}"
     if not (project_id and project_secret):
         return f"hermes photon setup {_PHONE_ARG_PLACEHOLDER}"
     if adapter_deps_status.startswith("✗"):
