@@ -1255,22 +1255,116 @@ def model_ids(*, force_refresh: bool = False) -> list[str]:
     return [mid for mid, _ in fetch_openrouter_models(force_refresh=force_refresh)]
 
 
+# Cache for the live Nous probe — prevents a network round-trip on every
+# picker open while still picking up newly-added models within ~2 minutes.
+_NOUS_LIVE_CACHE_TTL: float = 120  # seconds
+_nous_live_cache: tuple[list[str], float] | None = None  # (merged_ids, timestamp)
+
+
+def _probe_nous_live_api(curated: list[str]) -> list[str]:
+    """Augment *curated* with model IDs from the live Nous inference API.
+
+    Hits ``GET /v1/models`` on the Nous inference endpoint and merges any
+    discovered model IDs not already present in *curated*.  The endpoint is
+    public for listing — auth is not required.
+
+    Respects a module-level TTL cache so the picker stays fast on repeated
+    calls.  On network failure the cache is NOT evicted (stale data is
+    better than no data).
+    """
+    global _nous_live_cache
+    now = time.monotonic()
+
+    # Serve cached result if still fresh
+    if _nous_live_cache is not None:
+        cached_ids, cached_at = _nous_live_cache
+        if now - cached_at < _NOUS_LIVE_CACHE_TTL:
+            # Re-merge with the current curated base in case the static
+            # catalog changed between calls (e.g. a new release).
+            combined = list(cached_ids)
+            existing = set(combined)
+            for mid in curated:
+                if mid not in existing:
+                    combined.append(mid)
+                    existing.add(mid)
+            return combined
+
+    try:
+        from urllib.request import Request, urlopen
+        import json
+
+        _, base_url = _resolve_nous_pricing_credentials()
+        # The base URL may already include "/v1" (when the user is
+        # authenticated) or be bare (fallback default).  Normalise so
+        # the path doesn't double up to /v1/v1/models.
+        api_root = base_url.rstrip("/")
+        if api_root.endswith("/v1"):
+            api_root = api_root[:-3]
+        req = Request(
+            f"{api_root}/v1/models",
+            headers={"Accept": "application/json", "User-Agent": "HermesAgent/1.0"},
+        )
+        with urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode())
+
+        live_ids = []
+        for item in payload.get("data", []):
+            if isinstance(item, dict):
+                mid = item.get("id", "")
+                if isinstance(mid, str) and mid.strip():
+                    live_ids.append(mid.strip())
+
+        result = list(curated)
+        if live_ids:
+            existing = set(result)
+            for mid in live_ids:
+                if mid not in existing:
+                    # Skip non-agentic Nous Hermes models
+                    low = mid.lower()
+                    if "hermes" in low and ("/hermes-4" in low or "/hermes-3" in low):
+                        continue
+                    result.append(mid)
+                    existing.add(mid)
+
+        _nous_live_cache = (list(result), now)
+        return result
+    except Exception:
+        # Network failure — keep existing cache if we have one
+        if _nous_live_cache is not None:
+            cached_ids, _ = _nous_live_cache
+            combined = list(cached_ids)
+            existing = set(combined)
+            for mid in curated:
+                if mid not in existing:
+                    combined.append(mid)
+                    existing.add(mid)
+            return combined
+        return curated
+
+
 def get_curated_nous_model_ids() -> list[str]:
     """Return the curated Nous Portal model-id list.
 
     Prefers the remotely-hosted catalog manifest (published under
     ``website/static/api/model-catalog.json``); falls back to the in-repo
-    snapshot in ``_PROVIDER_MODELS["nous"]`` when the manifest is
-    unreachable. Always returns a list (never None).
+    snapshot in ``_PROVIDER_MODELS[\"nous\"]`` when the manifest is
+    unreachable. Also probes the live Nous inference API for additional
+    models not in the static catalog (e.g. free-tier variants like
+    ``deepseek/deepseek-v4-flash:free``) and merges them in.
+    Always returns a list (never None).
     """
+    curated: list[str] = []
     try:
         from hermes_cli.model_catalog import get_curated_nous_models
         remote = get_curated_nous_models()
     except Exception:
         remote = None
     if remote:
-        return list(remote)
-    return list(_PROVIDER_MODELS.get("nous", []))
+        curated = list(remote)
+    else:
+        curated = list(_PROVIDER_MODELS.get("nous", []))
+
+    return _probe_nous_live_api(curated)
 
 
 # ---------------------------------------------------------------------------

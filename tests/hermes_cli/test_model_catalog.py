@@ -352,7 +352,10 @@ class TestIntegrationWithModelsModule:
         from hermes_cli import model_catalog
         from hermes_cli.models import get_curated_nous_model_ids, _PROVIDER_MODELS
 
-        with patch.object(model_catalog, "_fetch_manifest", return_value=None):
+        with (
+            patch.object(model_catalog, "_fetch_manifest", return_value=None),
+            patch("urllib.request.urlopen", side_effect=Exception("net down")),
+        ):
             result = get_curated_nous_model_ids()
 
         assert result == list(_PROVIDER_MODELS["nous"])
@@ -361,8 +364,11 @@ class TestIntegrationWithModelsModule:
         from hermes_cli import model_catalog
         from hermes_cli.models import get_curated_nous_model_ids
 
-        with patch.object(
-            model_catalog, "_fetch_manifest", return_value=_valid_manifest()
+        with (
+            patch.object(
+                model_catalog, "_fetch_manifest", return_value=_valid_manifest()
+            ),
+            patch("urllib.request.urlopen", side_effect=Exception("net down")),
         ):
             result = get_curated_nous_model_ids()
 
@@ -397,8 +403,11 @@ class TestIntegrationWithModelsModule:
                 )
             )
 
-            with patch.object(
-                model_catalog, "_fetch_manifest", return_value=_valid_manifest()
+            with (
+                patch.object(
+                    model_catalog, "_fetch_manifest", return_value=_valid_manifest()
+                ),
+                patch("urllib.request.urlopen", side_effect=Exception("net down")),
             ):
                 picker = list_picker_providers(
                     current_provider="nous", max_models=99
