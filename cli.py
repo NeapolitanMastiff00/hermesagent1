@@ -8036,6 +8036,36 @@ class HermesCLI:
         except Exception:
             return False
 
+    def _should_handle_agents_command_inline(self, text: str, has_images: bool = False) -> bool:
+        """Return True when /agents (alias /tasks) should be dispatched inline while busy.
+
+        Same constraint as /steer: while the agent is running, ``process_loop`` is
+        blocked inside ``self.chat()`` and never drains ``_pending_input`` until
+        the run completes.  /agents is a read-only introspection command — the
+        whole point is to monitor in-flight delegations — so queueing makes the
+        command effectively silent during exactly the window it exists for.
+        ``_handle_agents_command`` only reads ``process_registry`` plus a couple
+        of CLI attributes and emits through ``_cprint`` (which routes through
+        ``run_in_terminal``), so it's safe to dispatch on the UI thread.
+        """
+        if not text or has_images or not _looks_like_slash_command(text):
+            return False
+        if not getattr(self, "_agent_running", False):
+            return False
+        # /agents takes no args (unlike /steer which carries a payload).
+        # Inputs like "/agents foo" should fall through to the normal path
+        # where _handle_agents_command can surface a usage error.
+        parts = text.split()
+        if len(parts) != 1:
+            return False
+        try:
+            from hermes_cli.commands import resolve_command
+            base = parts[0].lower().lstrip('/')
+            cmd = resolve_command(base)
+            return bool(cmd and cmd.name == "agents")
+        except Exception:
+            return False
+
     def _output_console(self):
         """Use prompt_toolkit-safe Rich rendering once the TUI is live."""
         if getattr(self, "_app", None):
@@ -13117,6 +13147,16 @@ class HermesCLI:
                     # linger in the input area (looking unsent) and invite an
                     # accidental re-submit. See issue #34569.
                     event.app.invalidate()
+                    return
+
+                # Handle /agents (alias /tasks) immediately when the agent is
+                # running — same deadlock as /steer above.  This command is the
+                # in-flight delegation monitor, so queueing it for after the run
+                # makes it useless: the user sees "nothing happens" until the
+                # whole delegation chain finishes.  See #32477.
+                if self._should_handle_agents_command_inline(text, has_images=has_images):
+                    self.process_command(text)
+                    event.app.current_buffer.reset(append_to_history=True)
                     return
 
                 # Snapshot and clear attached images
