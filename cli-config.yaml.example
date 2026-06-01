@@ -2,6 +2,9 @@
 # Copy this file to cli-config.yaml and customize as needed.
 # This file configures the CLI behavior. Environment variables in .env take precedence.
 
+# Keep this in sync with DEFAULT_CONFIG["_config_version"] in hermes_cli/config.py.
+_config_version: 24
+
 # =============================================================================
 # Model Configuration
 # =============================================================================
