@@ -255,6 +255,38 @@ TOOLSETS = {
         "includes": []
     },
 
+    "qzone": {
+        "description": (
+            "QQ空间 (QZone) — publish 说说 status updates with text, images, or "
+            "an AI-generated image. Borrows the QQ login state from a running "
+            "OneBot (NapCat/Lagrange) instance."
+        ),
+        "tools": ["qzone_publish"],
+        "includes": []
+    },
+
+    "qq_voice": {
+        "description": (
+            "QQ 语音消息 — synthesize speech with the configured TTS backend "
+            "(or send an existing audio file) and deliver it as a native QQ "
+            "voice message to a user or group via a running OneBot "
+            "(NapCat/Lagrange) instance."
+        ),
+        "tools": ["qq_send_voice"],
+        "includes": []
+    },
+
+    "image_refs": {
+        "description": (
+            "Image generation with character reference立绘 — uses gpt-image-2 "
+            "via Codex OAuth (no extra API key), sends 0-4 character PNG "
+            "portraits as visual references for likeness consistency. Built "
+            "for the daily 说说 companion-image flow."
+        ),
+        "tools": ["image_with_refs"],
+        "includes": []
+    },
+
     "kanban": {
         "description": (
             "Kanban multi-agent coordination — only active when the agent "
