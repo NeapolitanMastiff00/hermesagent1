@@ -55,7 +55,12 @@ def _error(text: str):
     print(color(f"  ✗ {text}", Colors.RED))
 
 
-def _confirm(question: str, default: bool = True) -> bool:
+def _confirm(question: str, default: bool = True, *, yes: bool = False) -> bool:
+    """Yes/no prompt. When ``yes`` is set, return ``default`` without prompting —
+    lets callers thread an outer ``--yes`` flag through every confirmation site
+    without rewriting the call sites' control flow. See #31970."""
+    if yes:
+        return default
     default_str = "Y/n" if default else "y/N"
     try:
         val = input(color(f"  {question} [{default_str}]: ", Colors.YELLOW)).strip().lower()
@@ -250,6 +255,12 @@ def cmd_mcp_add(args):
     cmd_args = getattr(args, "args", None) or []
     auth_type = getattr(args, "auth", None)
     preset_name = getattr(args, "preset", None)
+    # Non-interactive mode — threaded into every prompt below so scripts/cron/CI
+    # never block. With --yes: confirmations take their existing default value
+    # (safe by design — overwrite-protect stays False), the auth-confirm uses
+    # the --auth flag's presence instead of asking, and a missing API-key env
+    # var fails loudly rather than prompting. See #31970.
+    _yes = getattr(args, "yes", False)
     raw_env = getattr(args, "env", None)
 
     server_config: Dict[str, Any] = {}
@@ -283,7 +294,7 @@ def cmd_mcp_add(args):
     # Check if server already exists
     existing = _get_mcp_servers()
     if name in existing:
-        if not _confirm(f"Server '{name}' already exists. Overwrite?", default=False):
+        if not _confirm(f"Server '{name}' already exists. Overwrite?", default=False, yes=_yes):
             _info("Cancelled.")
             return
 
@@ -318,7 +329,7 @@ def cmd_mcp_add(args):
 
         if not oauth_ok:
             _info("This server may not support OAuth.")
-            if _confirm("Continue without authentication?", default=True):
+            if _confirm("Continue without authentication?", default=True, yes=_yes):
                 # Don't store auth: oauth — server doesn't support it
                 pass
             else:
@@ -326,10 +337,17 @@ def cmd_mcp_add(args):
                 return
 
     elif url:
-        # Prompt for API key / Bearer token for HTTP servers
+        # Prompt for API key / Bearer token for HTTP servers.
+        # Under --yes: skip the auth-confirm prompt entirely and infer intent
+        # from --auth — present means "yes auth", absent means "no auth".
+        # This is the contract scripts/CI rely on: if you wanted auth, you'd
+        # have passed --auth explicitly. See #31970.
         print()
         _info(f"Connecting to {url}")
-        needs_auth = _confirm("Does this server require authentication?", default=True)
+        if _yes:
+            needs_auth = bool(auth_type)
+        else:
+            needs_auth = _confirm("Does this server require authentication?", default=True)
         if needs_auth:
             if auth_type == "header" or not auth_type:
                 env_key = _env_key_for_server(name)
@@ -337,6 +355,17 @@ def cmd_mcp_add(args):
                 if existing_key:
                     _success(f"{env_key}: already configured")
                     api_key = existing_key
+                elif _yes:
+                    # Non-interactive: must already have the env var. Fail
+                    # loudly with a clear remediation hint rather than blocking
+                    # on a password prompt cron/CI can't satisfy.
+                    _error(
+                        f"--yes: auth required but {env_key} is not set. "
+                        f"Set the env var (e.g. `echo '{env_key}=...' >> "
+                        f"{display_hermes_home()}/.env`) and re-run, or omit "
+                        f"--auth to add the server without authentication."
+                    )
+                    return
                 else:
                     api_key = _prompt("API key / Bearer token", password=True)
                     if api_key:
@@ -358,7 +387,7 @@ def cmd_mcp_add(args):
         tools = _probe_single_server(name, server_config)
     except Exception as exc:
         _error(f"Failed to connect: {exc}")
-        if _confirm("Save config anyway (you can test later)?", default=False):
+        if _confirm("Save config anyway (you can test later)?", default=False, yes=_yes):
             server_config["enabled"] = False
             _save_mcp_server(name, server_config)
             _success(f"Saved '{name}' to config (disabled)")
@@ -367,7 +396,7 @@ def cmd_mcp_add(args):
 
     if not tools:
         _warning("Server connected but reported no tools.")
-        if _confirm("Save config anyway?", default=True):
+        if _confirm("Save config anyway?", default=True, yes=_yes):
             _save_mcp_server(name, server_config)
             _success(f"Saved '{name}' to config")
         return
@@ -382,15 +411,23 @@ def cmd_mcp_add(args):
         print(f"    {color(tool_name, Colors.GREEN):40s} {short}")
     print()
 
-    # Ask: enable all, select, or cancel
-    try:
-        choice = input(
-            color(f"  Enable all {len(tools)} tools? [Y/n/select]: ", Colors.YELLOW)
-        ).strip().lower()
-    except (KeyboardInterrupt, EOFError):
-        print()
-        _info("Cancelled.")
-        return
+    # Ask: enable all, select, or cancel — unless --yes/-y was passed,
+    # in which case skip the prompt and take the "enable all" branch (the
+    # empty / "y" default below). Matches `pip install -y`, `apt-get -y`,
+    # `hermes claw migrate --yes`. Required for shell scripts, cron, and
+    # CI/CD that can't drive an interactive prompt. See #31970.
+    if getattr(args, "yes", False):
+        _info(f"--yes: auto-enabling all {len(tools)} tools.")
+        choice = ""
+    else:
+        try:
+            choice = input(
+                color(f"  Enable all {len(tools)} tools? [Y/n/select]: ", Colors.YELLOW)
+            ).strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            _info("Cancelled.")
+            return
 
     if choice in {"n", "no"}:
         _info("Cancelled — server not saved.")
