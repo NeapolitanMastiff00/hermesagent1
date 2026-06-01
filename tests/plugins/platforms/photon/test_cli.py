@@ -305,6 +305,71 @@ def test_missing_project_user_prechecks_shared_number_availability(
     assert ctx.assigned_phone_number == "+15550003333"
 
 
+def test_setup_seeds_default_home_channel_from_operator_phone(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    ctx = _ctx(tmp_path)
+    saved: dict[str, str] = {}
+
+    monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: saved.get(key))
+    monkeypatch.setattr(
+        photon_cli,
+        "_save_photon_env_value_checked",
+        lambda _ctx, key, value: saved.setdefault(key, value) is None,
+    )
+
+    photon_cli._ensure_home_channel_default(ctx, PHONE)
+
+    assert saved["PHOTON_HOME_CHANNEL"] == f"any;-;{PHONE}"
+    assert saved["PHOTON_HOME_CHANNEL_NAME"] == "You (iMessage)"
+    assert ctx.runtime_secrets_changed is True
+
+
+def test_setup_preserves_existing_home_channel(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    ctx = _ctx(tmp_path)
+    env = {
+        "PHOTON_HOME_CHANNEL": "custom-space",
+        "PHOTON_HOME_CHANNEL_NAME": "Custom",
+    }
+    save_calls: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: env.get(key))
+    monkeypatch.setattr(
+        photon_cli,
+        "_save_photon_env_value_checked",
+        lambda _ctx, key, value: save_calls.append((key, value)) or True,
+    )
+
+    photon_cli._ensure_home_channel_default(ctx, PHONE)
+
+    assert save_calls == []
+    assert ctx.runtime_secrets_changed is False
+
+
+def test_setup_seeds_home_channel_name_when_missing(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    ctx = _ctx(tmp_path)
+    env = {"PHOTON_HOME_CHANNEL": "custom-space"}
+    save_calls: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: env.get(key))
+    monkeypatch.setattr(
+        photon_cli,
+        "_save_photon_env_value_checked",
+        lambda _ctx, key, value: save_calls.append((key, value)) or env.setdefault(key, value) is None,
+    )
+
+    photon_cli._ensure_home_channel_default(ctx, PHONE)
+
+    assert save_calls == [("PHOTON_HOME_CHANNEL_NAME", "You (iMessage)")]
+
+
 def test_unavailable_shared_number_stops_before_user_create(
     tmp_path: Path,
     monkeypatch: Any,
@@ -655,6 +720,8 @@ def test_registered_platform_setup_fn_enters_interactive_setup(
     assert platforms[0]["name"] == "photon"
     assert platforms[0]["label"] == "iMessage (via Photon)"
     assert platforms[0]["setup_fn"] is photon_cli.interactive_setup
+    assert platforms[0]["cron_deliver_env_var"] == "PHOTON_HOME_CHANNEL"
+    assert callable(platforms[0]["standalone_sender_fn"])
     assert commands[0]["name"] == "photon"
     assert commands[0]["setup_fn"] is photon_cli.register_cli
     assert commands[0]["handler_fn"] is photon_cli.dispatch
@@ -765,6 +832,65 @@ def test_fresh_status_points_to_guided_setup(monkeypatch: Any) -> None:
         photon_cli._next_status_step("✗ missing")
         == "hermes photon setup '+<country-code><number>'"
     )
+
+
+def test_status_points_to_home_channel_when_missing(monkeypatch: Any) -> None:
+    monkeypatch.setattr(photon_cli.photon_auth, "load_photon_token", lambda: "token")
+    monkeypatch.setattr(
+        photon_cli.photon_auth,
+        "load_project_credentials",
+        lambda: ("project-id", "secret"),
+    )
+    monkeypatch.setattr(photon_cli, "_get_env_value", lambda _key: "")
+
+    assert (
+        photon_cli._next_status_step("✓ installed (spectrum-ts 1.17.1)")
+        == "rerun `hermes photon setup '+<country-code><number>'` or set PHOTON_HOME_CHANNEL"
+    )
+
+
+def test_status_prints_home_channel_state(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    env = {
+        "PHOTON_PROJECT_NAME": photon_cli._FIXED_PROJECT_NAME,
+        "PHOTON_OPERATOR_PHONE": PHONE,
+        "PHOTON_HOME_CHANNEL": f"any;-;{PHONE}",
+        "PHOTON_HOME_CHANNEL_NAME": "You (iMessage)",
+    }
+    monkeypatch.setattr(photon_cli, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(photon_cli.photon_auth, "_env_path", lambda: tmp_path / ".env")
+    monkeypatch.setattr(photon_cli.photon_auth, "print_credential_summary", lambda emit: emit("credentials"))
+    monkeypatch.setattr(photon_cli.photon_auth, "load_photon_token", lambda: "token")
+    monkeypatch.setattr(
+        photon_cli.photon_auth,
+        "load_project_credentials",
+        lambda: ("project-id", "secret"),
+    )
+    monkeypatch.setattr(photon_cli.photon_auth, "list_project_users", lambda *_args: [])
+    monkeypatch.setattr(photon_cli.photon_auth, "load_allowed_phone_numbers", lambda: [PHONE])
+    monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: env.get(key, ""))
+    monkeypatch.setattr(
+        photon_cli,
+        "_adapter_worker_dependency_status",
+        lambda: "✓ installed (spectrum-ts 1.17.1)",
+    )
+    monkeypatch.setattr(
+        photon_cli,
+        "_read_adapter_runtime_state",
+        lambda _home: {"health": {"healthy": True, "pid": 123}},
+    )
+    monkeypatch.setattr(photon_cli, "_dashboard_token_status", lambda: "✓ valid")
+
+    rc = photon_cli._cmd_status(argparse.Namespace())
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert f"home channel        : any;-;{PHONE}" in out
+    assert "home channel name   : You (iMessage)" in out
+    assert "next step           : send an iMessage to the Photon number" in out
 
 
 def test_photon_cli_does_not_import_gateway_lifecycle_internals() -> None:

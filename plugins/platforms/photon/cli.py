@@ -716,6 +716,7 @@ def _ensure_operator_phone(ctx: _PhotonSetupContext) -> None:
 
     ctx.assigned_phone_number = _extract_assigned_phone_number(user)
     _persist_operator_phone(ctx)
+    _ensure_home_channel_default(ctx, phone)
     if ctx.assigned_phone_number:
         print(f"  ✓ assigned Photon iMessage number: {ctx.assigned_phone_number}")
     else:
@@ -746,6 +747,26 @@ def _persist_operator_phone(ctx: _PhotonSetupContext) -> None:
         )
     after = _photon_env_snapshot("PHOTON_OPERATOR_PHONE", _PHOTON_ASSIGNED_PHONE_ENV)
     ctx.runtime_secrets_changed = ctx.runtime_secrets_changed or before != after
+
+
+def _ensure_home_channel_default(ctx: _PhotonSetupContext, phone: str) -> None:
+    before = _photon_env_snapshot("PHOTON_HOME_CHANNEL", "PHOTON_HOME_CHANNEL_NAME")
+    existing = before.get("PHOTON_HOME_CHANNEL", "").strip()
+    home_channel = f"any;-;{phone}"
+    if not existing:
+        _save_photon_env_value_checked(ctx, "PHOTON_HOME_CHANNEL", home_channel)
+    if not before.get("PHOTON_HOME_CHANNEL_NAME", "").strip():
+        _save_photon_env_value_checked(
+            ctx,
+            "PHOTON_HOME_CHANNEL_NAME",
+            "You (iMessage)",
+        )
+    after = _photon_env_snapshot("PHOTON_HOME_CHANNEL", "PHOTON_HOME_CHANNEL_NAME")
+    ctx.runtime_secrets_changed = ctx.runtime_secrets_changed or before != after
+    if existing:
+        print("  ✓ Photon home channel already configured")
+    else:
+        print("  ✓ default Photon home channel set to operator DM")
 
 
 def _ensure_shared_imessage_available(
@@ -1231,6 +1252,9 @@ def _print_setup_reconciled(ctx: _PhotonSetupContext) -> None:
         print(f"  operator phone    : {ctx.operator_phone}")
     if ctx.assigned_phone_number:
         print(f"  assigned number   : {ctx.assigned_phone_number}")
+    home_channel, home_channel_name = _home_channel_status()
+    print(f"  home channel      : {home_channel}")
+    print(f"  home channel name : {home_channel_name}")
     print(f"  adapter health    : {_format_adapter_runtime_status(runtime)}")
     print("  gateway lifecycle : managed by Hermes core")
     _print_text_photon_number_step(ctx)
@@ -1856,6 +1880,12 @@ def _format_adapter_runtime_status(state: dict[str, Any]) -> str:
     return "✗ not running"
 
 
+def _home_channel_status() -> tuple[str, str]:
+    channel = (_get_env_value("PHOTON_HOME_CHANNEL") or "").strip()
+    name = (_get_env_value("PHOTON_HOME_CHANNEL_NAME") or "").strip()
+    return channel or "✗ missing", name or "-"
+
+
 def _cmd_status(_args: argparse.Namespace) -> int:
     ctx = _PhotonSetupContext.from_args(_args)
     # Defer the whole table to auth.print_credential_summary — its emit
@@ -1870,6 +1900,7 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     project_name = _get_env_value("PHOTON_PROJECT_NAME") or _FIXED_PROJECT_NAME
     operator_phone = _get_env_value("PHOTON_OPERATOR_PHONE") or "✗ missing"
     assigned_phone = _get_env_value(_PHOTON_ASSIGNED_PHONE_ENV) or "not recorded"
+    home_channel, home_channel_name = _home_channel_status()
     project_id, project_secret = photon_auth.load_project_credentials()
     spectrum_status = "✗ missing Photon project credentials"
     phones_summary = "✗ missing Photon project credentials"
@@ -1893,6 +1924,8 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     print(f"  project id          : {project_id or '✗ missing'}")
     print(f"  operator phone      : {operator_phone}")
     print(f"  assigned number     : {assigned_phone}")
+    print(f"  home channel        : {home_channel}")
+    print(f"  home channel name   : {home_channel_name}")
     print(f"  phones summary      : {phones_summary}")
     print("  gateway lifecycle   : managed by Hermes core")
     print(f"  node binary         : {node_bin or '✗ missing (install Node 20.18.1+)'}")
@@ -2220,6 +2253,11 @@ def _next_status_step(
         return f"hermes photon setup {_PHONE_ARG_PLACEHOLDER}"
     if adapter_deps_status.startswith("✗"):
         return f"hermes photon setup {_PHONE_ARG_PLACEHOLDER}"
+    if not (_get_env_value("PHOTON_HOME_CHANNEL") or "").strip():
+        return (
+            f"rerun `hermes photon setup {_PHONE_ARG_PLACEHOLDER}` "
+            "or set PHOTON_HOME_CHANNEL"
+        )
     runtime_health = {}
     if isinstance(adapter_runtime, dict):
         value = adapter_runtime.get("health")

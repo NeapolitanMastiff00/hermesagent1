@@ -24,9 +24,14 @@ Setup reconciles:
 2. Exact `hermes-agent` project lookup or creation.
 3. Spectrum project credentials for the current Hermes home.
 4. The first phone that can message this Hermes agent.
-5. Hermes authorization for that phone unless access is open.
-6. Private adapter-worker dependencies.
-7. `platforms.photon.enabled=true` in `config.yaml`.
+5. A default home channel for that operator DM, when unset.
+6. Hermes authorization for that phone unless access is open.
+7. Private adapter-worker dependencies.
+8. `platforms.photon.enabled=true` in `config.yaml`.
+
+The seeded home channel is `PHOTON_HOME_CHANNEL=any;-;+E164` and
+`PHOTON_HOME_CHANNEL_NAME=You (iMessage)`. Setup never overwrites an existing
+home channel, so custom proactive-delivery targets are preserved.
 
 After setup, start or restart the Hermes gateway so it can load the Photon
 adapter and subscribe to Spectrum events. Then check status:
@@ -38,6 +43,16 @@ hermes photon status
 Photon supports multiple phones on the same `hermes-agent` project. Each phone
 can message the same Hermes agent, and direct-message conversations stay
 isolated by Spectrum conversation space so replies go back to the right phone.
+
+Cron and proactive notifications can use Photon with:
+
+```text
+deliver=photon
+```
+
+When no live gateway adapter is available in the current process, Hermes uses a
+private send-once worker to deliver to `PHOTON_HOME_CHANNEL`. This send path
+does not subscribe to the inbound Spectrum stream.
 
 Use explicit phone management to add, list, or remove authorized phones:
 
@@ -82,6 +97,11 @@ The adapter writes runtime state to:
 <HERMES_HOME>/photon/adapter-runtime.json
 ```
 
+Only one Hermes gateway process may stream a given Photon Spectrum project at a
+time. If the adapter reports that the Photon Spectrum project is already in use,
+stop the other gateway first, then start this one again. Send-once cron delivery
+does not take this stream lock because it only sends one outbound message.
+
 ## Commands
 
 ```bash
@@ -122,6 +142,8 @@ home:
 PHOTON_PROJECT_ID
 PHOTON_PROJECT_SECRET
 PHOTON_ALLOWED_USERS
+PHOTON_HOME_CHANNEL
+PHOTON_HOME_CHANNEL_NAME
 ```
 
 Optional runtime settings:
@@ -131,8 +153,6 @@ PHOTON_NODE_BIN
 PHOTON_API_HOST
 PHOTON_DASHBOARD_HOST
 PHOTON_ALLOW_ALL_USERS
-PHOTON_HOME_CHANNEL
-PHOTON_HOME_CHANNEL_NAME
 ```
 
 ## Debugging Logs

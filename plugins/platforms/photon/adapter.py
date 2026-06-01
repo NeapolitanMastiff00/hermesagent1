@@ -103,6 +103,24 @@ def _adapter_process_env(*, project_id: str, project_secret: str) -> Dict[str, s
     return env
 
 
+def _configured_project_credentials(pconfig: Any = None) -> tuple[str, str]:
+    extra = getattr(pconfig, "extra", {}) or {}
+    stored_id, stored_secret = load_project_credentials()
+    project_id = (
+        os.getenv("PHOTON_PROJECT_ID")
+        or extra.get("project_id")
+        or stored_id
+        or ""
+    )
+    project_secret = (
+        os.getenv("PHOTON_PROJECT_SECRET")
+        or extra.get("project_secret")
+        or stored_secret
+        or ""
+    )
+    return str(project_id).strip(), str(project_secret).strip()
+
+
 def validate_config(cfg: PlatformConfig) -> bool:
     extra = cfg.extra or {}
     project_id = extra.get("project_id") or _get_hermes_env_value("PHOTON_PROJECT_ID")
@@ -139,14 +157,24 @@ def _truthy_photon_value(value: Any) -> bool:
 
 
 def _env_enablement() -> Optional[dict]:
-    """Seed PlatformConfig.extra from env so env-only setups appear in status."""
+    """Seed PlatformConfig.extra and home channel from env for gateway status."""
     project_id, project_secret = load_project_credentials()
     if not (project_id and project_secret):
         return None
-    return {
+    seed: dict[str, Any] = {
         "project_id": project_id,
         "project_secret": project_secret,
     }
+    home = (_get_hermes_env_value("PHOTON_HOME_CHANNEL") or "").strip()
+    if home:
+        seed["home_channel"] = {
+            "chat_id": home,
+            "name": (
+                (_get_hermes_env_value("PHOTON_HOME_CHANNEL_NAME") or "").strip()
+                or "You (iMessage)"
+            ),
+        }
+    return seed
 
 
 # Structured adapter errors
@@ -255,10 +283,26 @@ class PhotonAdapter(BasePlatformAdapter):
             self._adapter_state = "fatal"
             self._write_adapter_runtime_state()
             return False
+        if not self._acquire_platform_lock(
+            "photon",
+            self._project_id,
+            "Photon Spectrum project",
+        ):
+            self._adapter_state = "fatal"
+            self._last_error = {
+                "code": self.fatal_error_code or "photon_lock",
+                "message": self.fatal_error_message
+                or "Photon Spectrum project already in use",
+                "retryable": False,
+                "at": _utc_now_iso(),
+            }
+            self._write_adapter_runtime_state()
+            return False
         try:
             await self._start_sdk_worker()
         except Exception as e:
             await self._stop_sdk_worker()
+            self._release_platform_lock()
             retryable = not isinstance(e, PermanentAdapterError)
             self._set_fatal_error(
                 getattr(e, "code", "SDK_WORKER_FAILED"),
@@ -282,6 +326,7 @@ class PhotonAdapter(BasePlatformAdapter):
     async def disconnect(self) -> None:
         self._stopping = True
         await self._stop_sdk_worker()
+        self._release_platform_lock()
         self._adapter_state = "disconnected"
         self._sdk_connected = False
         self._mark_disconnected()
@@ -872,6 +917,224 @@ def _attachment_message_type(mime: str) -> MessageType:
     return MessageType.DOCUMENT
 
 
+# Standalone out-of-process delivery
+
+
+async def _standalone_send(
+    pconfig: Any,
+    chat_id: str,
+    message: str,
+    *,
+    thread_id: Optional[str] = None,
+    media_files: Optional[list] = None,
+    force_document: bool = False,
+) -> Dict[str, Any]:
+    """Send one Photon message without opening an inbound Spectrum stream."""
+    _ = thread_id
+    if media_files:
+        return {"error": "Photon standalone send does not support media attachments yet"}
+    if force_document:
+        return {"error": "Photon standalone send does not support document attachments yet"}
+    if not isinstance(chat_id, str) or not chat_id.strip():
+        return {"error": "Photon standalone send: chat_id is required"}
+    if not isinstance(message, str) or not message.strip():
+        return {"error": "Photon standalone send: text content is required"}
+
+    project_id, project_secret = _configured_project_credentials(pconfig)
+    if not (project_id and project_secret):
+        return {
+            "error": (
+                "Photon standalone send: PHOTON_PROJECT_ID and "
+                "PHOTON_PROJECT_SECRET are required"
+            )
+        }
+
+    node_bin = os.getenv("PHOTON_NODE_BIN") or shutil.which("node") or "node"
+    if not shutil.which(node_bin):
+        return {"error": "Photon standalone send: Node.js is required"}
+    if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
+        return {
+            "error": (
+                "Photon standalone send: adapter worker deps are not installed. "
+                f"Run: cd {_ADAPTER_WORKER_DIR} && npm install"
+            )
+        }
+
+    text = message
+    if len(text) > _MAX_MESSAGE_LENGTH:
+        logger.warning(
+            "[photon] truncating standalone outbound from %d to %d chars",
+            len(text),
+            _MAX_MESSAGE_LENGTH,
+        )
+        text = text[:_MAX_MESSAGE_LENGTH]
+
+    try:
+        data = await _send_once_via_worker(
+            node_bin=node_bin,
+            project_id=project_id,
+            project_secret=project_secret,
+            chat_id=chat_id.strip(),
+            text=text,
+        )
+    except PhotonAdapterError as e:
+        return {"error": f"Photon standalone send failed: {e}"}
+    except Exception as e:
+        return {"error": f"Photon standalone send failed: {e}"}
+
+    return {
+        "success": True,
+        "message_id": data.get("messageId") or data.get("message_id"),
+        "raw_response": data.get("raw") or data,
+    }
+
+
+async def _send_once_via_worker(
+    *,
+    node_bin: str,
+    project_id: str,
+    project_secret: str,
+    chat_id: str,
+    text: str,
+) -> Dict[str, Any]:
+    env = _adapter_process_env(project_id=project_id, project_secret=project_secret)
+    request_id = uuid.uuid4().hex
+    proc = await asyncio.create_subprocess_exec(
+        node_bin,
+        str(_ADAPTER_WORKER_ENTRYPOINT),
+        "--send-once",
+        cwd=str(_ADAPTER_WORKER_DIR),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+        start_new_session=(sys.platform != "win32"),
+    )
+    stderr_task = asyncio.create_task(_drain_send_once_stderr(proc))
+    try:
+        await _wait_for_send_once_ready(proc)
+        if proc.stdin is None:
+            raise AdapterUnavailableError("Photon send-once worker stdin unavailable")
+        body = {"requestId": request_id, "type": "send", "spaceId": chat_id, "text": text}
+        proc.stdin.write((json.dumps(body) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+        data = await _wait_for_send_once_response(proc, request_id)
+        return data
+    finally:
+        if proc.stdin is not None and not proc.stdin.is_closing():
+            proc.stdin.close()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=_WORKER_SHUTDOWN_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            _terminate_send_once_worker(proc)
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+        stderr_task.cancel()
+        await asyncio.gather(stderr_task, return_exceptions=True)
+
+
+async def _wait_for_send_once_ready(proc: asyncio.subprocess.Process) -> None:
+    while True:
+        payload = await _read_send_once_payload(
+            proc,
+            timeout=_WORKER_READY_TIMEOUT_SECONDS,
+        )
+        message_type = payload.get("type")
+        if message_type == "ready":
+            return
+        if message_type == "fatal":
+            raise _adapter_error_from_payload(payload.get("error") or {})
+        if message_type == "error":
+            raise _adapter_error_from_payload(payload.get("error") or {})
+
+
+async def _wait_for_send_once_response(
+    proc: asyncio.subprocess.Process,
+    request_id: str,
+) -> Dict[str, Any]:
+    while True:
+        payload = await _read_send_once_payload(
+            proc,
+            timeout=_WORKER_REQUEST_TIMEOUT_SECONDS,
+        )
+        message_type = payload.get("type")
+        if message_type == "response" and str(payload.get("requestId") or "") == request_id:
+            if payload.get("ok"):
+                data = payload.get("data")
+                if not isinstance(data, dict):
+                    raise BadAdapterResponseError("worker response data was not an object")
+                return data
+            raise _adapter_error_from_payload(payload.get("error") or {})
+        if message_type == "fatal":
+            raise _adapter_error_from_payload(payload.get("error") or {})
+
+
+async def _read_send_once_payload(
+    proc: asyncio.subprocess.Process,
+    *,
+    timeout: float,
+) -> Dict[str, Any]:
+    if proc.stdout is None:
+        raise AdapterUnavailableError("Photon send-once worker stdout unavailable")
+    try:
+        raw = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
+    except asyncio.TimeoutError as e:
+        raise RetryableAdapterError(
+            "SDK_REQUEST_TIMEOUT",
+            "Photon send-once worker timed out",
+        ) from e
+    if not raw:
+        code = proc.returncode
+        if code is None:
+            try:
+                code = await asyncio.wait_for(proc.wait(), timeout=0.1)
+            except asyncio.TimeoutError:
+                code = None
+        raise RetryableAdapterError(
+            "SDK_WORKER_EXITED",
+            f"Photon send-once worker exited before responding"
+            + (f" with code {code}" if code is not None else ""),
+        )
+    line = raw.decode("utf-8", "replace").strip()
+    if not line:
+        return await _read_send_once_payload(proc, timeout=timeout)
+    try:
+        payload = json.loads(line)
+    except json.JSONDecodeError as e:
+        raise BadAdapterResponseError(f"worker emitted non-json output: {line}") from e
+    if not isinstance(payload, dict):
+        raise BadAdapterResponseError("worker emitted non-object JSON")
+    return payload
+
+
+async def _drain_send_once_stderr(proc: asyncio.subprocess.Process) -> None:
+    if proc.stderr is None:
+        return
+    try:
+        while True:
+            raw = await proc.stderr.readline()
+            if not raw:
+                break
+            logger.info("[photon-send-once] %s", raw.decode("utf-8", "replace").rstrip())
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.debug("[photon-send-once] stderr drain failed", exc_info=True)
+
+
+def _terminate_send_once_worker(proc: asyncio.subprocess.Process) -> None:
+    if sys.platform != "win32":
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            return
+        except (ProcessLookupError, PermissionError):
+            pass
+    proc.terminate()
+
+
 # Plugin entry point
 
 
@@ -897,6 +1160,8 @@ def register(ctx) -> None:
         env_enablement_fn=_env_enablement,
         allowed_users_env="PHOTON_ALLOWED_USERS",
         allow_all_env="PHOTON_ALLOW_ALL_USERS",
+        cron_deliver_env_var="PHOTON_HOME_CHANNEL",
+        standalone_sender_fn=_standalone_send,
         max_message_length=_MAX_MESSAGE_LENGTH,
         emoji="📱",
         pii_safe=False,

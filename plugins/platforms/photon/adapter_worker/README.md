@@ -42,6 +42,12 @@ The worker owns only the Node/Spectrum side:
 - resolves Spectrum spaces and calls `space.send(...)` for outbound text
 - emits SDK errors in the local worker protocol shape
 
+Send-once mode (`node index.mjs --send-once` or
+`PHOTON_WORKER_MODE=send-once`) initializes Spectrum, accepts one `send`
+command on stdin, emits one structured response, and exits. It does not iterate
+`app.messages`, so cron/proactive delivery does not open a second inbound
+stream.
+
 There are no Hermes-managed Photon webhooks, Cloudflare tunnels, public health
 checks, or local HTTP endpoints in the primary Photon runtime path.
 

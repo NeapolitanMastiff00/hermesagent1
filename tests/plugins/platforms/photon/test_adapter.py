@@ -56,6 +56,58 @@ def test_adapter_process_env_exports_canonical_hermes_home(
     assert env["PATH"] == "/usr/bin"
 
 
+def test_env_enablement_hydrates_home_channel(monkeypatch: Any) -> None:
+    env = {
+        "PHOTON_HOME_CHANNEL": "any;-;+15105550123",
+        "PHOTON_HOME_CHANNEL_NAME": "You (iMessage)",
+    }
+
+    monkeypatch.setattr(
+        photon_adapter,
+        "load_project_credentials",
+        lambda: ("project-id", "project-secret"),
+    )
+    monkeypatch.setattr(
+        photon_adapter,
+        "_get_hermes_env_value",
+        lambda key: env.get(key),
+    )
+
+    seed = photon_adapter._env_enablement()
+
+    assert seed == {
+        "project_id": "project-id",
+        "project_secret": "project-secret",
+        "home_channel": {
+            "chat_id": "any;-;+15105550123",
+            "name": "You (iMessage)",
+        },
+    }
+
+
+def test_env_enablement_defaults_home_channel_name(monkeypatch: Any) -> None:
+    env = {"PHOTON_HOME_CHANNEL": "any;-;+15105550123"}
+
+    monkeypatch.setattr(
+        photon_adapter,
+        "load_project_credentials",
+        lambda: ("project-id", "project-secret"),
+    )
+    monkeypatch.setattr(
+        photon_adapter,
+        "_get_hermes_env_value",
+        lambda key: env.get(key),
+    )
+
+    seed = photon_adapter._env_enablement()
+
+    assert seed is not None
+    assert seed["home_channel"] == {
+        "chat_id": "any;-;+15105550123",
+        "name": "You (iMessage)",
+    }
+
+
 def test_sdk_event_normalizes_to_message_event(
     tmp_path: Path,
     monkeypatch: Any,
@@ -200,6 +252,98 @@ def test_send_rejects_bad_payload_without_retry(
     assert result.success is False
     assert result.retryable is False
     assert "chat_id" in (result.error or "")
+
+
+def test_connect_acquires_project_lock_before_worker_start(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    adapter = _make_adapter(monkeypatch, tmp_path)
+    order: list[str] = []
+
+    monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
+    monkeypatch.setattr(
+        adapter,
+        "_acquire_platform_lock",
+        lambda *args: order.append(f"lock:{args[1]}") or True,
+    )
+
+    async def fake_start() -> None:
+        order.append("start")
+
+    monkeypatch.setattr(adapter, "_start_sdk_worker", fake_start)
+
+    assert asyncio.run(adapter.connect()) is True
+    assert order == ["lock:project-id", "start"]
+
+
+def test_connect_lock_failure_prevents_worker_start(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    adapter = _make_adapter(monkeypatch, tmp_path)
+
+    monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
+
+    def deny_lock(*_args: Any) -> bool:
+        adapter._set_fatal_error(
+            "photon_lock",
+            "Photon Spectrum project already in use. Stop the other gateway first.",
+            retryable=False,
+        )
+        return False
+
+    monkeypatch.setattr(adapter, "_acquire_platform_lock", deny_lock)
+    monkeypatch.setattr(
+        adapter,
+        "_start_sdk_worker",
+        lambda: pytest.fail("worker must not start when lock acquisition fails"),
+    )
+
+    assert asyncio.run(adapter.connect()) is False
+    assert adapter._adapter_state == "fatal"
+    assert adapter._last_error is not None
+    assert adapter._last_error["code"] == "photon_lock"
+    assert "Stop the other gateway first" in adapter._last_error["message"]
+
+
+def test_connect_releases_lock_after_startup_failure(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    adapter = _make_adapter(monkeypatch, tmp_path)
+    released: list[bool] = []
+
+    monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
+    monkeypatch.setattr(adapter, "_acquire_platform_lock", lambda *_args: True)
+    monkeypatch.setattr(adapter, "_release_platform_lock", lambda: released.append(True))
+
+    async def fail_start() -> None:
+        raise photon_adapter.RetryableAdapterError("SDK_WORKER_FAILED", "boom")
+
+    monkeypatch.setattr(adapter, "_start_sdk_worker", fail_start)
+
+    assert asyncio.run(adapter.connect()) is False
+    assert released == [True]
+    assert adapter._adapter_state == "fatal"
+
+
+def test_disconnect_releases_project_lock(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    adapter = _make_adapter(monkeypatch, tmp_path)
+    released: list[bool] = []
+
+    async def fake_stop() -> None:
+        return None
+
+    monkeypatch.setattr(adapter, "_stop_sdk_worker", fake_stop)
+    monkeypatch.setattr(adapter, "_release_platform_lock", lambda: released.append(True))
+
+    asyncio.run(adapter.disconnect())
+
+    assert released == [True]
 
 
 def test_worker_stdout_ignores_invalid_json_and_keeps_reading(
@@ -363,3 +507,169 @@ def test_runtime_state_is_current_home_adapter_status(
     assert state["operator_phone"] == "+15105550123"
     assert state["health"]["healthy"] is True
     assert state["health"]["sdk"]["connected"] is True
+
+
+def test_standalone_send_rejects_missing_credentials(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.delenv("PHOTON_PROJECT_ID", raising=False)
+    monkeypatch.delenv("PHOTON_PROJECT_SECRET", raising=False)
+    monkeypatch.setattr(photon_adapter, "load_project_credentials", lambda: (None, None))
+
+    result = asyncio.run(
+        photon_adapter._standalone_send(
+            PlatformConfig(enabled=True, extra={}),
+            "any;-;+15105550123",
+            "hi",
+        )
+    )
+
+    assert "PHOTON_PROJECT_ID" in result["error"]
+
+
+def test_standalone_send_rejects_missing_chat_id() -> None:
+    result = asyncio.run(
+        photon_adapter._standalone_send(
+            PlatformConfig(enabled=True, extra={"project_id": "p", "project_secret": "s"}),
+            "",
+            "hi",
+        )
+    )
+
+    assert "chat_id is required" in result["error"]
+
+
+def test_standalone_send_rejects_media(
+    tmp_path: Path,
+) -> None:
+    result = asyncio.run(
+        photon_adapter._standalone_send(
+            PlatformConfig(enabled=True, extra={"project_id": "p", "project_secret": "s"}),
+            "any;-;+15105550123",
+            "hi",
+            media_files=[(str(tmp_path / "image.png"), False)],
+        )
+    )
+
+    assert "media attachments" in result["error"]
+
+
+def test_standalone_send_rejects_missing_worker_deps(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
+    monkeypatch.setattr(photon_adapter, "_ADAPTER_WORKER_DIR", tmp_path)
+
+    result = asyncio.run(
+        photon_adapter._standalone_send(
+            PlatformConfig(enabled=True, extra={"project_id": "p", "project_secret": "s"}),
+            "any;-;+15105550123",
+            "hi",
+        )
+    )
+
+    assert "adapter worker deps are not installed" in result["error"]
+
+
+def test_standalone_send_maps_worker_success(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    (tmp_path / "node_modules").mkdir()
+    calls: list[dict[str, Any]] = []
+
+    monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
+    monkeypatch.setattr(photon_adapter, "_ADAPTER_WORKER_DIR", tmp_path)
+
+    async def fake_send_once(**kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return {"messageId": "sent-1", "raw": {"id": "sent-1"}}
+
+    monkeypatch.setattr(photon_adapter, "_send_once_via_worker", fake_send_once)
+
+    result = asyncio.run(
+        photon_adapter._standalone_send(
+            PlatformConfig(enabled=True, extra={"project_id": "p", "project_secret": "s"}),
+            "any;-;+15105550123",
+            "hello",
+        )
+    )
+
+    assert result["success"] is True
+    assert result["message_id"] == "sent-1"
+    assert calls == [
+        {
+            "node_bin": "/usr/bin/node",
+            "project_id": "p",
+            "project_secret": "s",
+            "chat_id": "any;-;+15105550123",
+            "text": "hello",
+        }
+    ]
+
+
+def test_standalone_send_truncates_to_photon_limit(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    (tmp_path / "node_modules").mkdir()
+    captured: dict[str, Any] = {}
+
+    monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
+    monkeypatch.setattr(photon_adapter, "_ADAPTER_WORKER_DIR", tmp_path)
+
+    async def fake_send_once(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"messageId": "sent-1"}
+
+    monkeypatch.setattr(photon_adapter, "_send_once_via_worker", fake_send_once)
+
+    result = asyncio.run(
+        photon_adapter._standalone_send(
+            PlatformConfig(enabled=True, extra={"project_id": "p", "project_secret": "s"}),
+            "any;-;+15105550123",
+            "x" * (photon_adapter._MAX_MESSAGE_LENGTH + 10),
+        )
+    )
+
+    assert result["success"] is True
+    assert len(captured["text"]) == photon_adapter._MAX_MESSAGE_LENGTH
+
+
+def test_worker_send_once_mode_is_before_inbound_stream() -> None:
+    source = (photon_adapter._ADAPTER_WORKER_ENTRYPOINT).read_text()
+
+    assert "sendOnceMode" in source
+    assert "mode: \"send-once\"" in source
+    assert source.index("if (sendOnceMode)") < source.index(
+        "for await (const [space, message] of app.messages)"
+    )
+
+
+def test_cron_scheduler_recognizes_photon_home_channel(
+    monkeypatch: Any,
+) -> None:
+    from cron import scheduler
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    original = platform_registry.get("photon")
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    platform_registry.register(
+        PlatformEntry(
+            name="photon",
+            label="Photon",
+            adapter_factory=lambda cfg: photon_adapter.PhotonAdapter(cfg),
+            check_fn=lambda: True,
+            cron_deliver_env_var="PHOTON_HOME_CHANNEL",
+            standalone_sender_fn=photon_adapter._standalone_send,
+        )
+    )
+    try:
+        assert scheduler._is_known_delivery_platform("photon") is True
+        assert scheduler._resolve_home_env_var("photon") == "PHOTON_HOME_CHANNEL"
+    finally:
+        platform_registry.unregister("photon")
+        if original is not None:
+            platform_registry.register(original)

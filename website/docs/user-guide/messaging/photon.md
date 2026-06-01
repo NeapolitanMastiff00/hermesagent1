@@ -46,6 +46,8 @@ Setup will:
 - find or create the fixed `hermes-agent` project
 - store Spectrum project credentials for the current Hermes home
 - find or create the operator phone user
+- seed `PHOTON_HOME_CHANNEL=any;-;+E164` and
+  `PHOTON_HOME_CHANNEL_NAME=You (iMessage)` when unset
 - authorize the operator phone for Hermes gateway access
 - install adapter module dependencies when needed
 - enable `platforms.photon.enabled=true`
@@ -56,9 +58,21 @@ of truth. Photon replies are sent back to the inbound Spectrum space, while
 runtime authorization is controlled by `PHOTON_ALLOWED_USERS` and
 `PHOTON_ALLOW_ALL_USERS`.
 
+Setup preserves any existing `PHOTON_HOME_CHANNEL`, so custom cron/proactive
+delivery targets are not overwritten. With the seeded operator DM, cron jobs and
+other proactive sends can use `deliver=photon`; if cron is running outside the
+gateway process, Hermes starts a private send-once worker that does not consume
+the inbound Spectrum stream.
+
 After setup, start or restart the Hermes gateway. The gateway loads
 `plugins/platforms/photon/adapter.py`, and the adapter starts the private SDK
 worker and subscribes to inbound Spectrum events.
+
+Only one Hermes gateway process can stream a given Photon Spectrum project at a
+time. If Photon status reports that the project is already in use, stop the
+other gateway first, then start this gateway again. Send-once delivery for
+`deliver=photon` does not take this lock because it only sends one outbound
+message.
 
 ## Commands
 
@@ -114,6 +128,7 @@ Status shows:
 - fixed project name and project ID
 - operator phone
 - assigned Photon/iMessage number when Photon returns one
+- home channel and home channel label
 - concise phones summary
 - adapter module dependency state
 - adapter runtime health
@@ -141,6 +156,8 @@ Setup manages the primary values:
 | `PHOTON_OPERATOR_PHONE` | Operator phone passed to setup. |
 | `PHOTON_ASSIGNED_PHONE_NUMBER` | Assigned Photon/iMessage number, when known. |
 | `PHOTON_ALLOWED_USERS` | Authorized senders. |
+| `PHOTON_HOME_CHANNEL` | Default proactive target, usually `any;-;+E164`. |
+| `PHOTON_HOME_CHANNEL_NAME` | Human label, seeded as `You (iMessage)`. |
 
 Optional values:
 
@@ -150,8 +167,6 @@ Optional values:
 | `PHOTON_API_HOST` | Spectrum API host override. |
 | `PHOTON_DASHBOARD_HOST` | Dashboard API host override. |
 | `PHOTON_ALLOW_ALL_USERS` | Development-only sender allowlist bypass. |
-| `PHOTON_HOME_CHANNEL` | Default Spectrum space for notifications. |
-| `PHOTON_HOME_CHANNEL_NAME` | Human label for the home channel. |
 
 ## Reset
 

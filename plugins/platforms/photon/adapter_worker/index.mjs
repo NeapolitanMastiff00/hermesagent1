@@ -22,6 +22,13 @@
 //     {requestId, type:"phones_list"}
 //     {requestId, type:"phones_add", phone}
 //     {requestId, type:"phones_remove", phone}
+//
+// Send-once mode:
+//   node index.mjs --send-once
+//   stdin JSON lines:
+//     {requestId, type:"send", spaceId, text}
+//   The worker initializes Spectrum for outbound delivery only and does not
+//   consume app.messages.
 
 import readline from "node:readline";
 
@@ -30,7 +37,11 @@ const projectSecret = process.env.PHOTON_PROJECT_SECRET;
 const managementMode =
   process.argv.includes("--management") ||
   process.env.PHOTON_WORKER_MODE === "management";
+const sendOnceMode =
+  process.argv.includes("--send-once") ||
+  process.env.PHOTON_WORKER_MODE === "send-once";
 const E164_RE = /^\+[1-9]\d{6,14}$/;
+const SENT_ECHO_TTL_MS = 5 * 60 * 1000;
 
 function emit(payload) {
   process.stdout.write(JSON.stringify(payload) + "\n");
@@ -508,6 +519,36 @@ function normalizeEvent(space, message) {
   };
 }
 
+const recentlySentMessageIds = new Map();
+
+function rememberSentMessageId(messageId) {
+  if (typeof messageId === "string" && messageId.trim()) {
+    recentlySentMessageIds.set(messageId.trim(), Date.now());
+  }
+}
+
+function wasRecentlySentMessageId(messageId) {
+  if (typeof messageId !== "string" || !messageId.trim()) {
+    return false;
+  }
+  const now = Date.now();
+  const cutoff = now - SENT_ECHO_TTL_MS;
+  for (const [id, seenAt] of recentlySentMessageIds) {
+    if (seenAt < cutoff) {
+      recentlySentMessageIds.delete(id);
+    }
+  }
+  return recentlySentMessageIds.has(messageId.trim());
+}
+
+function messageIsFromSelf(message) {
+  return message?.isFromMe === true;
+}
+
+function shouldSuppressSelfEcho(message, event) {
+  return messageIsFromSelf(message) || wasRecentlySentMessageId(event?.id);
+}
+
 function dmAddressFromSpaceId(spaceId) {
   if (typeof spaceId !== "string") {
     return "";
@@ -599,6 +640,30 @@ async function resolveSpace(spaceId) {
   });
 }
 
+let shuttingDown = false;
+async function shutdown(reason) {
+  if (shuttingDown) {
+    return;
+  }
+  shuttingDown = true;
+  try {
+    await Promise.race([
+      app.stop(),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+  } catch (error) {
+    emit({
+      type: "log",
+      level: "debug",
+      message: `app.stop failed during ${reason}: ${String(error)}`,
+    });
+  }
+  process.exit(0);
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
 async function handleCommand(command) {
   const requestId = command.requestId;
   const type = command.type;
@@ -628,12 +693,14 @@ async function handleCommand(command) {
         });
       }
       const result = await space.send(spectrumText(messageText));
+      const messageId = result?.id || result?.messageId || null;
+      rememberSentMessageId(messageId);
       emit({
         type: "response",
         requestId,
         ok: true,
         data: {
-          messageId: result?.id || result?.messageId || null,
+          messageId,
           raw: plain(result),
         },
       });
@@ -670,11 +737,62 @@ async function handleCommand(command) {
   }
 }
 
+async function runSendOnceWorker() {
+  emit({
+    type: "ready",
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    protocolVersion: 1,
+    mode: "send-once",
+  });
+
+  const sendOnceRl = readline.createInterface({
+    input: process.stdin,
+    crlfDelay: Infinity,
+  });
+  for await (const line of sendOnceRl) {
+    if (!line.trim()) {
+      continue;
+    }
+    let command;
+    try {
+      command = JSON.parse(line);
+    } catch {
+      emit({
+        type: "error",
+        error: {
+          code: "BAD_JSON",
+          message: "invalid worker command JSON",
+          retryable: false,
+        },
+      });
+      break;
+    }
+    await handleCommand(command);
+    break;
+  }
+  await shutdown("send-once-complete");
+}
+
+if (sendOnceMode) {
+  await runSendOnceWorker();
+  process.exit(0);
+}
+
 (async () => {
   try {
     for await (const [space, message] of app.messages) {
       cacheSpace(space);
-      emit({ type: "event", event: normalizeEvent(space, message) });
+      const event = normalizeEvent(space, message);
+      if (shouldSuppressSelfEcho(message, event)) {
+        emit({
+          type: "log",
+          level: "debug",
+          message: `suppressed self echo${event.id ? ` (${event.id})` : ""}`,
+        });
+        continue;
+      }
+      emit({ type: "event", event });
     }
     emit({
       type: "stream_error",
@@ -716,27 +834,3 @@ emit({
   startedAt: new Date().toISOString(),
   protocolVersion: 1,
 });
-
-let shuttingDown = false;
-async function shutdown(reason) {
-  if (shuttingDown) {
-    return;
-  }
-  shuttingDown = true;
-  try {
-    await Promise.race([
-      app.stop(),
-      new Promise((resolve) => setTimeout(resolve, 3000)),
-    ]);
-  } catch (error) {
-    emit({
-      type: "log",
-      level: "debug",
-      message: `app.stop failed during ${reason}: ${String(error)}`,
-    });
-  }
-  process.exit(0);
-}
-
-process.on("SIGINT", () => void shutdown("SIGINT"));
-process.on("SIGTERM", () => void shutdown("SIGTERM"));
