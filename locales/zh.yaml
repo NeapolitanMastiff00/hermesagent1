@@ -530,3 +530,15 @@ approval_delegation:
   admin_approved: ✅ 管理员已批准该操作，正在执行...
   admin_denied: ❌ 管理员已拒绝该操作。
   denied_request: 已拒绝审批请求。
+
+ui:
+  help_header: "(^_^)? 可用命令"
+  tip: "提示：直接输入消息与Hermes聊天！"
+  multiline: "多行：Alt+Enter换行"
+  draft_editor: "草稿编辑器：Ctrl+G（VSCode/Cursor中Alt+G）"
+  skill_commands: "技能命令"
+  skill_bundles: "技能包"
+  installed: "已安装"
+  skills_suffix: "个技能"
+  unknown_command: "未知命令：{cmd}"
+  type_help: "输入 /help 查看可用命令"

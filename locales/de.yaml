@@ -103,6 +103,13 @@ gateway:
     nav_next: weiter → `/commands {page}`
     out_of_range: _(Angeforderte Seite {requested} liegt außerhalb des Bereichs, Seite
       {page} wird angezeigt.)_
+  shutdown:
+    restarting: "Neustart"
+    shutting_down: "Herunterfahren"
+    restart_hint: "Ihre aktuelle Aufgabe wird unterbrochen. Senden Sie nach dem Neustart eine Nachricht und ich werde versuchen, an der unterbrochenen Stelle fortzufahren."
+    stop_hint: "Ihre aktuelle Aufgabe wird unterbrochen."
+    message: "⚠️ Gateway {action} — {hint}"
+
   compress:
     not_enough: Nicht genug Konversation zum Komprimieren (mindestens 4 Nachrichten
       erforderlich).
@@ -569,3 +576,24 @@ gateway:
     cancelled: 🟡 /{command} 已取消。对话未改变。
     always_note: 'ℹ️ 未来的 /clear、/new、/reset 和 /undo 将不再确认。如需重新启用，在 config.yaml 中设置
       `approvals.destructive_slash_confirm: true`。'
+
+ui:
+  help_header: "(^_^)? Verfügbare Befehle"
+  tip: "Tipp：Geben Sie Ihre Nachricht ein, um mit Hermes zu chatten！"
+  multiline: "Mehrzeilig：Alt+Enter für eine neue Zeile"
+  draft_editor: "Entwurfseditor：Ctrl+G（Alt+G in VSCode/Cursor）"
+  skill_commands: "Skill-Befehle"
+  skill_bundles: "Skill-Pakete"
+  installed: "installiert"
+  skills_suffix: "Skills"
+  unknown_command: "Unbekannter Befehl：{cmd}"
+  type_help: "Tippen Sie /help für verfügbare Befehle"
+
+approval_delegation:
+  admin_approved: "✅ Befehl vom Administrator genehmigt. Wird fortgesetzt..."
+  admin_denied: "❌ Befehl vom Administrator abgelehnt."
+  approval_expired: "⏰ Genehmigungsantrag abgelaufen (Administrator hat nicht geantwortet)."
+  approval_request: "🔐 **Genehmigungsdelegation** — Gefährlicher Befehl erfordert Administrator-Genehmigung\nBenutzer: {user} (von {platform})\nGrund: {desc}\n```\n{cmd}\n```\nAntworte /approve zur Genehmigung | /deny zur Ablehnung"
+  denied_request: "❌ Antrag vom Administrator abgelehnt."
+  no_admin_reachable: "⚠️ Administrator nicht erreichbar. Genehmigungsantrag wird in Ihrer Sitzung fortgesetzt."
+  waiting_for_admin: "⏳ Genehmigung erforderlich. Administrator wird benachrichtigt...\n> {desc}"

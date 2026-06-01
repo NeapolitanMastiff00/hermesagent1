@@ -84,6 +84,13 @@ gateway:
     nav_next:              "sonraki → `/commands {page}`"
     out_of_range:          "_(İstenen sayfa {requested} aralık dışındaydı, sayfa {page} gösteriliyor.)_"
 
+  shutdown:
+    restarting: "yeniden başlatılıyor"
+    shutting_down: "kapatılıyor"
+    restart_hint: "Mevcut göreviniz kesintiye uğrayacak. Yeniden başlatmadan sonra bir mesaj gönderin, kaldığınız yerden devam etmeye çalışacağım."
+    stop_hint: "Mevcut göreviniz kesintiye uğrayacak."
+    message: "⚠️ Ağ geçidi {action} — {hint}"
+
   compress:
     not_enough:            "Sıkıştırmak için yeterli konuşma yok (en az 4 mesaj gerekli)."
     no_provider:           "Yapılandırılmış sağlayıcı yok — sıkıştırılamıyor."
@@ -366,3 +373,24 @@ gateway:
     fallback: "_Metin yanıtı: `/approve`, `/always` veya `/cancel` gönderin._"
     cancelled: "🟡 /{command} iptal edildi. Konuşma değişmedi."
     always_note: "ℹ️ /clear, /new, /reset ve /undo artık onay istemeyecek."
+
+ui:
+  help_header: "(^_^)? Kullanılabilir komutlar"
+  tip: "İpucu：Hermes ile sohbet etmek için mesajınızı yazın！"
+  multiline: "Çok satırlı：Alt+Enter yeni satır için"
+  draft_editor: "Taslak düzenleyici：Ctrl+G（VSCode/Cursor'da Alt+G）"
+  skill_commands: "Yetenek komutları"
+  skill_bundles: "Yetenek paketleri"
+  installed: "yüklü"
+  skills_suffix: "yetenek"
+  unknown_command: "Bilinmeyen komut：{cmd}"
+  type_help: "Kullanılabilir komutlar için /help yazın"
+
+approval_delegation:
+  admin_approved: "✅ Komut yönetici tarafından onaylandı. Devam ediliyor..."
+  admin_denied: "❌ Komut yönetici tarafından reddedildi."
+  approval_expired: "⏰ Onay isteği süresi doldu (yönetici yanıt vermedi)."
+  approval_request: "🔐 **Onay yetkisi devri** — Tehlikeli komut yönetici onayı gerektirir\nKullanıcı: {user} ({platform}dan)\nNeden: {desc}\n```\n{cmd}\n```\n/approve ile onayla | /deny ile reddet"
+  denied_request: "❌ İstek yönetici tarafından reddedildi."
+  no_admin_reachable: "⚠️ yöneticiye ulaşılamıyor. Onay isteği oturumunuzda devam edecek."
+  waiting_for_admin: "⏳ Onay gerekli. yöneticiye bildirim gönderiliyor...\n> {desc}"

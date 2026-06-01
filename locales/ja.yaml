@@ -539,3 +539,15 @@ approval_delegation:
   admin_approved: ✅ 管理者が承認しました。実行中...
   admin_denied: ❌ 管理者が操作を拒否しました。
   denied_request: 承認リクエストが拒否されました。
+
+ui:
+  help_header: "(^_^)? 利用可能なコマンド"
+  tip: "ヒント：メッセージを入力してHermesと会話しましょう！"
+  multiline: "複数行：Alt+Enterで改行"
+  draft_editor: "ドラフトエディタ：Ctrl+G（VSCode/CursorではAlt+G）"
+  skill_commands: "スキルコマンド"
+  skill_bundles: "スキルバンドル"
+  installed: "インストール済み"
+  skills_suffix: "スキル"
+  unknown_command: "不明なコマンド：{cmd}"
+  type_help: "/help で利用可能なコマンドを表示"

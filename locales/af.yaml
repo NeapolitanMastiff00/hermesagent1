@@ -88,6 +88,7 @@ gateway:
     title:                 "⚠️ **Bevestig /{command}**"
     detail_new:            "Hierdie begin 'n nuwe sessie en gooi die huidige gespreksgeskiedenis weg."
     detail_undo:           "Hierdie verwyder die laaste gebruiker/assistent-uitruil uit die geskiedenis."
+    detail_undo_n: "Dit sal die laaste {n} gebruikersbeurte uit die geskiedenis verwyder."
     choose:                "Kies:"
     once:                  "• **Keur een keer goed** — gaan slegs hierdie keer voort"
     always:                "• **Keur altyd goed** — gaan voort en onderdruk hierdie versoek permanent"
@@ -95,6 +96,13 @@ gateway:
     fallback:              "_Teks-reserwe: antwoord `/approve`, `/always` of `/cancel`._"
     cancelled:             "🟡 /{command} gekanselleer. Gesprek onveranderd."
     always_note:           "ℹ️ Toekomstige /clear, /new, /reset en /undo sal sonder bevestiging uitgevoer word. Heraktiveer via `approvals.destructive_slash_confirm: true` in config.yaml."
+
+  shutdown:
+    restarting: "herbegin"
+    shutting_down: "afskakel"
+    restart_hint: "U huidige taak sal onderbreek word. Stuur 'n boodskap na die herbegin en ek sal probeer om voort te gaan waar u opgehou het."
+    stop_hint: "U huidige taak sal onderbreek word."
+    message: "⚠️ Gateway {action} — {hint}"
 
   compress:
     not_enough:            "Nie genoeg gesprek om saam te pers nie (ten minste 4 boodskappe nodig)."
@@ -365,3 +373,24 @@ gateway:
     session_db_unavailable_prefix: "Sessie-databasis is nie beskikbaar"
     session_not_found:           "Sessie nie in databasis gevind nie."
     warn_passthrough:            "⚠️ {error}"
+
+ui:
+  help_header: "(^_^)? Beskikbare bevele"
+  tip: "Wenk：tik jou boodskap om met Hermes te gesels！"
+  multiline: "Meervoudig：Alt+Enter vir 'n nuwe lyn"
+  draft_editor: "Konsepredigeerder：Ctrl+G（Alt+G in VSCode/Cursor）"
+  skill_commands: "Vaardigheidsbevele"
+  skill_bundles: "Vaardigheidspakkette"
+  installed: "geïnstalleer"
+  skills_suffix: "vaardighede"
+  unknown_command: "Onbekende bevel：{cmd}"
+  type_help: "Tik /help vir beskikbare bevele"
+
+approval_delegation:
+  admin_approved: "✅ Bevel goedgekeur deur administrateur. Hervat..."
+  admin_denied: "❌ Bevel geweier deur administrateur."
+  approval_expired: "⏰ Goedkeuringsversoek verval (administrateur het nie gereageer nie)."
+  approval_request: "🔐 **Goedkeuringsdelegasie** — Gevaarlike bevel vereis administrateur-goedkeuring\nGebruiker: {user} (van {platform})\nRede: {desc}\n```\n{cmd}\n```\nAntwoord /approve om goed te keur | /deny om te weier"
+  denied_request: "❌ Versoek geweier deur administrateur."
+  no_admin_reachable: "⚠️ Kan nie kontak met administrateur maak nie. Goedkeuringsversoek sal in u sessie voortgaan."
+  waiting_for_admin: "⏳ Goedkeuring benodig. Stel administrateur in kennis...\n> {desc}"

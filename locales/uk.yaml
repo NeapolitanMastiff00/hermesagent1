@@ -547,3 +547,15 @@ approval_delegation:
   admin_approved: ✅ Admin approved. Executing...
   admin_denied: ❌ Admin denied the operation.
   denied_request: Approval request denied.
+
+ui:
+  help_header: "(^_^)? Доступні команди"
+  tip: "Порада：введіть повідомлення для спілкування з Hermes！"
+  multiline: "Багаторядковий：Alt+Enter для нового рядка"
+  draft_editor: "Редактор чернеток：Ctrl+G（Alt+G у VSCode/Cursor）"
+  skill_commands: "Команди навичок"
+  skill_bundles: "Пакети навичок"
+  installed: "встановлено"
+  skills_suffix: "навичок"
+  unknown_command: "Невідома команда：{cmd}"
+  type_help: "Введіть /help для перегляду доступних команд"

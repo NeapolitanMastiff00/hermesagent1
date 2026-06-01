@@ -88,6 +88,13 @@ gateway:
     nav_next:              "ar aghaidh → `/commands {page}`"
     out_of_range:          "_(Bhí leathanach {requested} a iarradh as raon, ag taispeáint leathanach {page}.)_"
 
+  shutdown:
+    restarting: "ag atosú"
+    shutting_down: "ag múchadh"
+    restart_hint: "Cuirfear do thasc reatha ar ceal. Seol teachtaireacht tar éis an atosaithe agus déanfaidh mé iarracht leanúint ar ait ar stop tú."
+    stop_hint: "Cuirfear do thasc reatha ar ceal."
+    message: "⚠️ Geata {action} — {hint}"
+
   compress:
     not_enough:            "Níl go leor comhrá le dlúthú (teastaíonn 4 theachtaireacht ar a laghad)."
     no_provider:           "Níl aon soláthraí cumraithe — ní féidir dlúthú."
@@ -370,3 +377,24 @@ gateway:
     fallback: "_Freagra téacs: seol `/approve`, `/always` nó `/cancel`._"
     cancelled: "🟡 /{command} curtha ar ceal. Níor athraíodh an comhrá."
     always_note: "ℹ️ Ní fiafrófar de /clear, /new, /reset agus /undo a thuilleadh."
+
+ui:
+  help_header: "(^_^)? Orduithe ar fáil"
+  tip: "Leid：clóscríobh do theachtaireacht chun comhrá a dhéanamh le Hermes！"
+  multiline: "Il-líne：Alt+Enter le haghaidh líne nua"
+  draft_editor: "Eagarthóir dréachta：Ctrl+G（Alt+G i VSCode/Cursor）"
+  skill_commands: "Orduithe scileanna"
+  skill_bundles: "Pacáistí scileanna"
+  installed: "suiteáilte"
+  skills_suffix: "scileanna"
+  unknown_command: "Ordú anaithnid：{cmd}"
+  type_help: "Clóscríobh /help le haghaidh orduithe ar fáil"
+
+approval_delegation:
+  admin_approved: "✅ Ceallaithe ag an riarthóir. Ag atosú..."
+  admin_denied: "❌ Diúltaíodh an ceall ag an riarthóir."
+  approval_expired: "⏰ D'éirigh an t-iarratas ceadaithe (níor fhreagair an riarthóir)."
+  approval_request: "🔐 **Sannadh ceadaithe** — Teastaíonn cead an riarthóra don cheall contúirteach\nÚsáideoir: {user} (ó {platform})\nCúis: {desc}\n```\n{cmd}\n```\nFreagair /approve le ceadú | /deny le diúltú"
+  denied_request: "❌ Diúltaíodh an t-iarratas ag an riarthóir."
+  no_admin_reachable: "⚠️ Ní féidir teagmháil a dhéanamh leis an riarthóir. Leanfaidh an t-iarratas ceadaithe i do sheisiún."
+  waiting_for_admin: "⏳ Cead ag teastáil. Ag cur in iúl don riarthóir...\n> {desc}"

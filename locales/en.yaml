@@ -103,6 +103,7 @@ gateway:
     title:                 "⚠️ **Confirm /{command}**"
     detail_new:            "This starts a fresh session and discards the current conversation history."
     detail_undo:           "This removes the last user/assistant exchange from history."
+    detail_undo_n:         "This removes the last {n} user turns from history."
     choose:                "Choose:"
     once:                  "• **Approve Once** — proceed this time only"
     always:                "• **Always Approve** — proceed and silence this prompt permanently"
@@ -110,6 +111,13 @@ gateway:
     fallback:              "_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
     cancelled:             "🟡 /{command} cancelled. Conversation unchanged."
     always_note:           "ℹ️ Future /clear, /new, /reset, and /undo will run without confirmation. Re-enable via `approvals.destructive_slash_confirm: true` in config.yaml."
+
+  shutdown:
+    restarting:            "restarting"
+    shutting_down:         "shutting down"
+    restart_hint:          "Your current task will be interrupted. Send any message after restart and I'll try to resume where you left off."
+    stop_hint:             "Your current task will be interrupted."
+    message:               "⚠️ Gateway {action} — {hint}"
 
   compress:
     not_enough:            "Not enough conversation to compress (need at least 4 messages)."
@@ -392,3 +400,12 @@ ui:
   skills_suffix: "skills"
   unknown_command: "Unknown command: {cmd}"
   type_help: "Type /help for available commands"
+
+approval_delegation:
+  admin_approved: "✅ Command approved by admin. Resuming..."
+  admin_denied: "❌ Command denied by admin."
+  approval_expired: "⏰ Approval request expired (admin did not respond)."
+  approval_request: "🔐 **Approval Delegation** — Dangerous command requires admin approval\nUser: {user} (from {platform})\nReason: {desc}\n```\n{cmd}\n```\nReply /approve to approve | /deny to reject"
+  denied_request: "❌ Request denied by admin."
+  no_admin_reachable: "⚠️ Could not reach admin. Approval request will continue in your session."
+  waiting_for_admin: "⏳ Approval required. Notifying admin...\n> {desc}"

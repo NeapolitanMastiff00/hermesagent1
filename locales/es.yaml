@@ -102,6 +102,13 @@ gateway:
     nav_next: siguiente → `/commands {page}`
     out_of_range: _(La página solicitada {requested} estaba fuera de rango, mostrando
       la página {page}.)_
+  shutdown:
+    restarting: "reiniciando"
+    shutting_down: "apagando"
+    restart_hint: "Su tarea actual será interrumpida. Envíe un mensaje después del reinicio e intentaré reanudar donde lo dejó."
+    stop_hint: "Su tarea actual será interrumpida."
+    message: "⚠️ Pasarela {action} — {hint}"
+
   compress:
     not_enough: No hay suficiente conversación para comprimir (se necesitan al menos
       4 mensajes).
@@ -563,3 +570,24 @@ gateway:
     cancelled: 🟡 /{command} 已取消。对话未改变。
     always_note: 'ℹ️ 未来的 /clear、/new、/reset 和 /undo 将不再确认。如需重新启用，在 config.yaml 中设置
       `approvals.destructive_slash_confirm: true`。'
+
+ui:
+  help_header: "(^_^)? Comandos disponibles"
+  tip: "¡Consejo：escribe tu mensaje para chatear con Hermes！"
+  multiline: "Multilínea：Alt+Enter para nueva línea"
+  draft_editor: "Editor de borradores：Ctrl+G（Alt+G en VSCode/Cursor）"
+  skill_commands: "Comandos de habilidades"
+  skill_bundles: "Paquetes de habilidades"
+  installed: "instalado(s)"
+  skills_suffix: "habilidades"
+  unknown_command: "Comando desconocido：{cmd}"
+  type_help: "Escribe /help para ver los comandos disponibles"
+
+approval_delegation:
+  admin_approved: "✅ Comando aprobado por el administrador. Reanudando..."
+  admin_denied: "❌ Comando denegado por el administrador."
+  approval_expired: "⏰ La solicitud de aprobación ha expirado (el administrador no respondió)."
+  approval_request: "🔐 **Delegación de aprobación** — El comando peligroso requiere aprobación del administrador\nUsuario: {user} (de {platform})\nRazón: {desc}\n```\n{cmd}\n```\nResponde /approve para aprobar | /deny para denegar"
+  denied_request: "❌ Solicitud denegada por el administrador."
+  no_admin_reachable: "⚠️ No se puede contactar al administrador. La solicitud de aprobación continuará en su sesión."
+  waiting_for_admin: "⏳ Aprobación requerida. Notificando al administrador...\n> {desc}"
