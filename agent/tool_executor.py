@@ -725,14 +725,28 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
                 agent._vprint(f"  {_get_cute_tool_message_impl('session_search', function_args, tool_duration, result=function_result)}")
         elif function_name == "memory":
             target = function_args.get("target", "memory")
-            from tools.memory_tool import memory_tool as _memory_tool
-            function_result = _memory_tool(
-                action=function_args.get("action"),
-                target=target,
-                content=function_args.get("content"),
-                old_text=function_args.get("old_text"),
-                store=agent._memory_store,
-            )
+            # Guard: reject target="memory" writes when memory is disabled.
+            # See matching guard in agent_runtime_helpers.py:invoke_tool.
+            if target == "memory" and not getattr(agent, "_memory_enabled", False):
+                function_result = json.dumps({
+                    "success": False,
+                    "error": (
+                        "memory(target='memory') is disabled "
+                        f"(memory_enabled={getattr(agent, '_memory_enabled', False)}). "
+                        "Writes would be lost — not injected into the prompt. "
+                        "Use memory(target='user') for user profile, "
+                        "or configure an external memory provider."
+                    ),
+                })
+            else:
+                from tools.memory_tool import memory_tool as _memory_tool
+                function_result = _memory_tool(
+                    action=function_args.get("action"),
+                    target=target,
+                    content=function_args.get("content"),
+                    old_text=function_args.get("old_text"),
+                    store=agent._memory_store,
+                )
             # Bridge: notify external memory provider of built-in memory writes
             if agent._memory_manager and function_args.get("action") in {"add", "replace"}:
                 try:
