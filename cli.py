@@ -531,6 +531,15 @@ def load_cli_config() -> Dict[str, Any]:
                 and agent_file_config.get("max_turns") is not None
             ):
                 defaults["agent"]["max_turns"] = file_config["max_turns"]
+
+            # Handle legacy root-level prefill_messages_file (backwards compat)
+            # - copy to agent.prefill_messages_file whenever the nested key is
+            # missing so CLI/runtime behavior matches gateway and cron.
+            if "prefill_messages_file" in file_config and not (
+                isinstance(agent_file_config, dict)
+                and agent_file_config.get("prefill_messages_file") is not None
+            ):
+                defaults["agent"]["prefill_messages_file"] = file_config["prefill_messages_file"]
         except Exception as e:
             logger.warning("Failed to load cli-config.yaml: %s", e)
 
