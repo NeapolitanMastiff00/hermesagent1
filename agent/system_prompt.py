@@ -338,6 +338,19 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
         timestamp_line += f"\nProvider: {agent.provider}"
     volatile_parts.append(timestamp_line)
 
+    # Ephemeral session notice — tell the model it can't write to memory/skills/cron
+    if getattr(agent, "temp_session", False):
+        volatile_parts.append(
+            "EPHEMERAL SESSION: This session is ephemeral (/temp mode). "
+            "The following tool actions are BLOCKED — do not attempt them:\n"
+            "- memory: add, replace, remove (reads via system prompt still work)\n"
+            "- skill_manage: create, edit, patch, delete, write_file, remove_file "
+            "(skill_view and skills_list still work)\n"
+            "- cronjob: create (list, poll, run, etc. still work)\n"
+            "All other tools work normally. Inform the user if they ask about "
+            "persisting information."
+        )
+
     return {
         "stable":   "\n\n".join(p.strip() for p in stable_parts   if p and p.strip()),
         "context":  "\n\n".join(p.strip() for p in context_parts  if p and p.strip()),
