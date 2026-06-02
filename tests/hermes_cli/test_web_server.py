@@ -2013,6 +2013,7 @@ class TestStatusRemoteGateway:
         import hermes_cli.web_server as ws
 
         monkeypatch.setattr(ws, "get_running_pid", lambda: None)
+        monkeypatch.setattr(ws, "_scan_gateway_pid_in_container", lambda: None)
         monkeypatch.setattr(ws, "read_runtime_status", lambda: None)
         monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", "http://gw:8642")
         monkeypatch.setattr(ws, "_probe_gateway_health", lambda: (True, {
@@ -2058,6 +2059,7 @@ class TestStatusRemoteGateway:
         import hermes_cli.web_server as ws
 
         monkeypatch.setattr(ws, "get_running_pid", lambda: None)
+        monkeypatch.setattr(ws, "_scan_gateway_pid_in_container", lambda: None)
         monkeypatch.setattr(ws, "read_runtime_status", lambda: None)
         monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", None)
 
@@ -2072,6 +2074,7 @@ class TestStatusRemoteGateway:
         import hermes_cli.web_server as ws
 
         monkeypatch.setattr(ws, "get_running_pid", lambda: None)
+        monkeypatch.setattr(ws, "_scan_gateway_pid_in_container", lambda: None)
         monkeypatch.setattr(ws, "read_runtime_status", lambda: None)
         monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", "http://gw:8642")
         monkeypatch.setattr(ws, "_probe_gateway_health", lambda: (True, {
@@ -2084,6 +2087,157 @@ class TestStatusRemoteGateway:
         assert data["gateway_running"] is True
         assert data["gateway_pid"] is None
         assert data["gateway_state"] == "running"
+
+
+class TestStatusContainerFallback:
+    """Tests for /api/status container fallback when the gateway runs as PID 1.
+
+    Complements the upstream fix for issue #4776 (CLI status path) — the
+    dashboard's /api/status handler took a different code path and was
+    missed by that refactor.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _setup_test_client(self):
+        try:
+            from starlette.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi/starlette not installed")
+
+        from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
+        self.client = TestClient(app)
+        self.client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+
+    def test_container_fallback_supplies_pid_when_local_returns_none(self, monkeypatch):
+        """get_running_pid None + container scan finds PID → gateway shows running."""
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(ws, "get_running_pid", lambda: None)
+        monkeypatch.setattr(ws, "_scan_gateway_pid_in_container", lambda: 7)
+        monkeypatch.setattr(ws, "read_runtime_status", lambda: None)
+        monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", None)
+
+        resp = self.client.get("/api/status")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["gateway_running"] is True
+        assert data["gateway_pid"] == 7
+
+    def test_container_fallback_both_none_keeps_stopped(self, monkeypatch):
+        """get_running_pid None + container scan also None → gateway stays stopped."""
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(ws, "get_running_pid", lambda: None)
+        monkeypatch.setattr(ws, "_scan_gateway_pid_in_container", lambda: None)
+        monkeypatch.setattr(ws, "read_runtime_status", lambda: None)
+        monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", None)
+
+        resp = self.client.get("/api/status")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["gateway_running"] is False
+        assert data["gateway_pid"] is None
+
+    def test_container_fallback_not_invoked_when_local_pid_found(self, monkeypatch):
+        """When get_running_pid returns a PID, container scan must not run."""
+        import hermes_cli.web_server as ws
+
+        scan_called = [False]
+
+        def _track_scan():
+            scan_called[0] = True
+            return 99
+
+        monkeypatch.setattr(ws, "get_running_pid", lambda: 1234)
+        monkeypatch.setattr(ws, "_scan_gateway_pid_in_container", _track_scan)
+        monkeypatch.setattr(ws, "read_runtime_status", lambda: None)
+        monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", None)
+
+        resp = self.client.get("/api/status")
+        assert resp.status_code == 200
+        assert resp.json()["gateway_pid"] == 1234
+        assert scan_called[0] is False
+
+
+class TestScanGatewayPidInContainer:
+    """Unit tests for the _scan_gateway_pid_in_container() helper itself."""
+
+    def test_returns_none_outside_container(self, monkeypatch):
+        """Helper short-circuits to None when is_container() is False."""
+        import hermes_constants as hc
+        import hermes_cli.gateway as gw
+
+        monkeypatch.setattr(hc, "is_container", lambda: False)
+        monkeypatch.setattr(gw, "find_gateway_pids", lambda: [42])
+
+        from hermes_cli.web_server import _scan_gateway_pid_in_container
+        assert _scan_gateway_pid_in_container() is None
+
+    def test_returns_first_pid_from_canonical_scanner_inside_container(self, monkeypatch):
+        """Helper delegates to the shared gateway process scanner in containers."""
+        import hermes_constants as hc
+        import hermes_cli.gateway as gw
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(hc, "is_container", lambda: True)
+        monkeypatch.setattr(gw, "find_gateway_pids", lambda: [42, 55])
+
+        assert ws._scan_gateway_pid_in_container() == 42
+
+    def test_uses_canonical_scanner_not_pgrep_substring_matching(self, monkeypatch):
+        """Module-style gateway invocations are covered by the shared scanner."""
+        import hermes_constants as hc
+        import subprocess
+        import hermes_cli.gateway as gw
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(hc, "is_container", lambda: True)
+        monkeypatch.setattr(gw, "find_gateway_pids", lambda: [77])
+
+        def _pgrep_should_not_run(*args, **kwargs):
+            raise AssertionError("dashboard fallback should not call pgrep directly")
+
+        monkeypatch.setattr(subprocess, "run", _pgrep_should_not_run)
+        assert ws._scan_gateway_pid_in_container() == 77
+
+    def test_skips_self_pid_in_scanner_results(self, monkeypatch):
+        """If the shared scanner ever returns self PID, helper skips it."""
+        import os
+        import hermes_constants as hc
+        import hermes_cli.gateway as gw
+        import hermes_cli.web_server as ws
+
+        monkeypatch.setattr(hc, "is_container", lambda: True)
+        self_pid = os.getpid()
+        monkeypatch.setattr(gw, "find_gateway_pids", lambda: [self_pid, 55])
+
+        assert ws._scan_gateway_pid_in_container() == 55
+
+    def test_returns_none_when_canonical_scanner_finds_nothing(self, monkeypatch):
+        """No scanner matches → helper returns None."""
+        import hermes_constants as hc
+        import hermes_cli.gateway as gw
+
+        monkeypatch.setattr(hc, "is_container", lambda: True)
+        monkeypatch.setattr(gw, "find_gateway_pids", lambda: [])
+
+        from hermes_cli.web_server import _scan_gateway_pid_in_container
+        assert _scan_gateway_pid_in_container() is None
+
+    def test_returns_none_when_canonical_scanner_raises(self, monkeypatch):
+        """Scanner failure → helper swallows + returns None."""
+        import hermes_constants as hc
+        import hermes_cli.gateway as gw
+
+        monkeypatch.setattr(hc, "is_container", lambda: True)
+
+        def _boom(*a, **kw):
+            raise RuntimeError("process scan failed")
+
+        monkeypatch.setattr(gw, "find_gateway_pids", _boom)
+
+        from hermes_cli.web_server import _scan_gateway_pid_in_container
+        assert _scan_gateway_pid_in_container() is None
 
 
 # ---------------------------------------------------------------------------
