@@ -879,6 +879,9 @@ def _build_child_agent(
     # Credential overrides from delegation config (provider:model resolution)
     override_provider: Optional[str] = None,
     override_base_url: Optional[str] = None,
+    # True only when override_base_url is a LITERAL config endpoint
+    # (delegation.base_url) — not a provider-resolved one. Gates the pool skip.
+    override_base_url_explicit: bool = False,
     override_api_key: Optional[str] = None,
     override_api_mode: Optional[str] = None,
     # ACP transport overrides — lets a non-ACP parent spawn ACP child agents
@@ -1147,9 +1150,15 @@ def _build_child_agent(
     child._parent_subagent_id = parent_subagent_id
     child._subagent_goal = goal
 
-    # Share a credential pool with the child when possible so subagents can
-    # rotate credentials on rate limits instead of getting pinned to one key.
-    child_pool = _resolve_child_credential_pool(effective_provider, parent_agent)
+    # Share a credential pool so subagents can rotate keys on rate limits.
+    # EXCEPTION: skip the pool ONLY for a LITERAL config endpoint
+    # (delegation.base_url) — there a lease/swap (_swap_credential) would
+    # overwrite the configured base_url and silently redirect the child off it.
+    # Fixes #7833. A provider-RESOLVED base_url (delegation.provider)
+    # is NOT skipped: the pool's entries carry that same provider's endpoint, so
+    # a swap is legitimate same-provider key rotation, not an off-endpoint
+    # redirect — keeping the pool preserves rotation for delegated providers.
+    child_pool = None if override_base_url_explicit else _resolve_child_credential_pool(effective_provider, parent_agent)
     if child_pool is not None:
         child._credential_pool = child_pool
 
@@ -2034,6 +2043,17 @@ def delegate_task(
         if not task.get("goal", "").strip():
             return tool_error(f"Task {i} is missing a 'goal'.")
 
+    # Resolve per-task credential overrides up front (precedence:
+    # per-task > delegation.* config > parent). Done before child construction
+    # so an invalid per-task provider surfaces a clean tool_error.
+    try:
+        task_creds_list = [
+            _resolve_task_credentials(t, cfg, creds, parent_agent)
+            for t in task_list
+        ]
+    except ValueError as exc:
+        return tool_error(str(exc))
+
     overall_start = time.monotonic()
     results = []
 
@@ -2058,26 +2078,28 @@ def delegate_task(
             # Per-task role beats top-level; normalise again so unknown
             # per-task values warn and degrade to leaf uniformly.
             effective_role = _normalize_role(t.get("role") or top_role)
+            tc = task_creds_list[i]
             child = _build_child_agent(
                 task_index=i,
                 goal=t["goal"],
                 context=t.get("context"),
                 toolsets=t.get("toolsets") or toolsets,
-                model=creds["model"],
+                model=tc["model"],
                 max_iterations=effective_max_iter,
                 task_count=n_tasks,
                 parent_agent=parent_agent,
-                override_provider=creds["provider"],
-                override_base_url=creds["base_url"],
-                override_api_key=creds["api_key"],
-                override_api_mode=creds["api_mode"],
+                override_provider=tc["provider"],
+                override_base_url=tc["base_url"],
+                override_base_url_explicit=tc.get("base_url_is_explicit", False),
+                override_api_key=tc["api_key"],
+                override_api_mode=tc["api_mode"],
                 override_acp_command=t.get("acp_command")
                 or acp_command
-                or creds.get("command"),
+                or tc.get("command"),
                 override_acp_args=(
                     task_acp_args
                     if task_acp_args is not None
-                    else (acp_args if acp_args is not None else creds.get("args"))
+                    else (acp_args if acp_args is not None else tc.get("args"))
                 ),
                 role=effective_role,
             )
@@ -2413,6 +2435,9 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             "base_url": configured_base_url,
             "api_key": api_key,
             "api_mode": api_mode,
+            # A literal config endpoint: a pool lease/swap would clobber it, so
+            # the child must NOT share a pool. See the guard in _build_child_agent.
+            "base_url_is_explicit": True,
         }
 
     if not configured_provider:
@@ -2423,6 +2448,7 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             "base_url": None,
             "api_key": None,
             "api_mode": None,
+            "base_url_is_explicit": False,
         }
 
     # Provider is configured — resolve full credentials
@@ -2453,7 +2479,37 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
         "api_mode": runtime.get("api_mode"),
         "command": runtime.get("command"),
         "args": list(runtime.get("args") or []),
+        # Provider-resolved endpoint: the pool's entries carry this same
+        # provider's base_url, so a swap is legitimate same-provider key
+        # rotation, not an off-endpoint redirect. Keep the pool.
+        "base_url_is_explicit": False,
     }
+
+
+def _resolve_task_credentials(task: dict, cfg: dict, batch_creds: dict, parent_agent) -> dict:
+    """Resolve per-task model/provider overrides.
+
+    Precedence: per-task field > delegation.* config > parent inherit. Returns
+    ``batch_creds`` unchanged when the task carries no override. A per-task
+    ``provider`` re-derives its own endpoint/credentials through the same
+    resolver used for config-level delegation, so the child does not reuse the
+    config provider's base_url/api_key. Per-task base_url/api_key are not
+    accepted (not in the schema) — only model and provider.
+    """
+    task_model = str(task.get("model") or "").strip() or None
+    task_provider = str(task.get("provider") or "").strip() or None
+    if not task_model and not task_provider:
+        return batch_creds
+    task_cfg = dict(cfg)
+    if task_model:
+        task_cfg["model"] = task_model
+    if task_provider:
+        task_cfg["provider"] = task_provider
+        # A provider switch must re-derive its own endpoint, so drop any
+        # config-level base_url/api_key/api_mode tied to the previous provider.
+        for key in ("base_url", "api_key", "api_mode"):
+            task_cfg.pop(key, None)
+    return _resolve_delegation_credentials(task_cfg, parent_agent)
 
 
 def _load_config() -> dict:
@@ -2477,7 +2533,12 @@ def _load_config() -> dict:
 
         full = load_config()
         return full.get("delegation") or {}
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "Failed to load persistent delegation config (%s); delegation.* "
+            "settings will be ignored and subagents will inherit the parent.",
+            exc,
+        )
         return {}
 
 
@@ -2735,6 +2796,26 @@ DELEGATE_TASK_SCHEMA = {
                             "type": "string",
                             "enum": ["leaf", "orchestrator"],
                             "description": "Per-task role override. See top-level 'role' for semantics.",
+                        },
+                        "model": {
+                            "type": "string",
+                            "description": (
+                                "Per-task model override (e.g. "
+                                "'google/gemini-3-flash-preview'). Runs this "
+                                "task's child on a different model than the "
+                                "parent. Empty = inherit the parent / "
+                                "delegation-config model."
+                            ),
+                        },
+                        "provider": {
+                            "type": "string",
+                            "description": (
+                                "Per-task provider override (e.g. 'openrouter'). "
+                                "Must be a provider already configured with "
+                                "credentials; the child re-derives that "
+                                "provider's endpoint and key. Empty = inherit "
+                                "the parent / config provider."
+                            ),
                         },
                     },
                     "required": ["goal"],
