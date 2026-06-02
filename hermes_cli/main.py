@@ -7482,6 +7482,17 @@ def _update_via_zip(args):
     pip_cmd = [sys.executable, "-m", "pip"]
     uv_bin = shutil.which("uv") or _ensure_uv_for_termux(pip_cmd)
     if uv_bin:
+        try:
+            subprocess.run(
+                [uv_bin, "--version"],
+                capture_output=True,
+                timeout=10,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            print(f"  → uv found at {uv_bin} but cannot execute — falling back to pip")
+            uv_bin = None
+    if uv_bin:
         uv_env = {**os.environ, "VIRTUAL_ENV": str(PROJECT_ROOT / "venv")}
         if _is_termux_env(uv_env):
             uv_env.pop("PYTHONPATH", None)
@@ -8582,6 +8593,16 @@ def _install_psutil_android_compat(
 def _ensure_uv_for_termux(pip_cmd: list[str]) -> str | None:
     """Best-effort uv bootstrap on Termux for faster update installs."""
     uv_bin = shutil.which("uv")
+    if uv_bin:
+        try:
+            subprocess.run(
+                [uv_bin, "--version"],
+                capture_output=True,
+                timeout=10,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            uv_bin = None
     if uv_bin or not _is_termux_env():
         return uv_bin
     try:
@@ -9650,6 +9671,17 @@ def _cmd_update_impl(args, gateway_mode: bool):
         print("→ Updating Python dependencies...")
         pip_cmd = [sys.executable, "-m", "pip"]
         uv_bin = shutil.which("uv") or _ensure_uv_for_termux(pip_cmd)
+        if uv_bin:
+            try:
+                subprocess.run(
+                    [uv_bin, "--version"],
+                    capture_output=True,
+                    timeout=10,
+                    check=True,
+                )
+            except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                print(f"  → uv found at {uv_bin} but cannot execute — falling back to pip")
+                uv_bin = None
         install_group = "all"
 
         if uv_bin:
