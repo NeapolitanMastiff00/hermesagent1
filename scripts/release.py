@@ -99,6 +99,7 @@ AUTHOR_MAP = {
     "yichengqiao21@gmail.com": "YarrowQiao",
     "erhanyasarx@gmail.com": "erhnysr",
     "30366221+WorldWriter@users.noreply.github.com": "WorldWriter",
+    "cryptoworlldz@gmail.com": "worlldz",
     "dafeng@DafengdeMacBook-Pro.local": "WorldWriter",
     "schepers.zander1@gmail.com": "Strontvod",
     "ed@bebop.crew": "someaka",
