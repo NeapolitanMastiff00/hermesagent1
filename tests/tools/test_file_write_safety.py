@@ -279,5 +279,3 @@ class TestBomHandling:
         assert raw == self.BOM.encode("utf-8") + b"import os, json\nimport sys\n"
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
