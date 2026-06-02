@@ -1242,7 +1242,6 @@ def _print_evidence_value(value: Any, *, indent: str, stream: Any) -> None:
 
 
 def _print_setup_reconciled(ctx: _PhotonSetupContext) -> None:
-    runtime = _read_adapter_runtime_state(ctx.hermes_home)
     print("Photon setup complete.")
     print(f"  Hermes home       : {ctx.hermes_home}")
     print(f"  env path          : {ctx.env_path}")
@@ -1255,7 +1254,6 @@ def _print_setup_reconciled(ctx: _PhotonSetupContext) -> None:
     home_channel, home_channel_name = _home_channel_status()
     print(f"  home channel      : {home_channel}")
     print(f"  home channel name : {home_channel_name}")
-    print(f"  adapter health    : {_format_adapter_runtime_status(runtime)}")
     print("  gateway lifecycle : managed by Hermes core")
     _print_text_photon_number_step(ctx)
 
@@ -1930,7 +1928,6 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     print("  gateway lifecycle   : managed by Hermes core")
     print(f"  node binary         : {node_bin or '✗ missing (install Node 20.18.1+)'}")
     print(f"  sidecar deps        : {sidecar_deps_status}")
-    print(f"  adapter runtime     : {_format_adapter_runtime_status(adapter_runtime)}")
     print(f"  authorized phones   : {_photon_sender_access_status()}")
     print(
         "  next step           : "

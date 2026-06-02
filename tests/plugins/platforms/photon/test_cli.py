@@ -886,7 +886,39 @@ def test_status_prints_home_channel_state(
     assert rc == 0
     assert f"home channel        : any;-;{PHONE}" in out
     assert "home channel name   : You (iMessage)" in out
+    assert "adapter runtime" not in out
     assert "next step           : send an iMessage to the Photon number" in out
+
+
+def test_setup_summary_omits_adapter_health(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ctx = _ctx(tmp_path)
+    ctx.project_id = "project-id"
+    ctx.operator_phone = PHONE
+    ctx.assigned_phone_number = "+15550001111"
+    monkeypatch.setattr(
+        photon_cli,
+        "_read_adapter_runtime_state",
+        lambda _home: {"health": {"healthy": True, "pid": 123}},
+    )
+    monkeypatch.setattr(
+        photon_cli,
+        "_get_env_value",
+        lambda key: {
+            "PHOTON_HOME_CHANNEL": f"any;-;{PHONE}",
+            "PHOTON_HOME_CHANNEL_NAME": "You (iMessage)",
+        }.get(key, ""),
+    )
+
+    photon_cli._print_setup_reconciled(ctx)
+
+    out = capsys.readouterr().out
+    assert "Photon setup complete." in out
+    assert "adapter health" not in out
+    assert "gateway lifecycle : managed by Hermes core" in out
 
 
 def test_photon_cli_does_not_import_gateway_lifecycle_internals() -> None:
