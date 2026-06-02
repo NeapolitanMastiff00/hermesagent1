@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { Switch } from '@/components/ui/switch'
 import { getSkills, getToolsets, toggleSkill, toggleToolset } from '@/hermes'
@@ -12,6 +13,7 @@ import { ToolsetConfigPanel } from './toolset-config-panel'
 import type { SearchProps } from './types'
 
 export function ToolsSettings({ query }: SearchProps) {
+  const { t } = useTranslation()
   const [skills, setSkills] = useState<SkillInfo[] | null>(null)
   const [toolsets, setToolsets] = useState<ToolsetInfo[] | null>(null)
   const [savingSkill, setSavingSkill] = useState<string | null>(null)
@@ -21,24 +23,24 @@ export function ToolsSettings({ query }: SearchProps) {
   useEffect(() => {
     let cancelled = false
     Promise.all([getSkills(), getToolsets()])
-      .then(([s, t]) => {
+      .then(([s, ts]) => {
         if (cancelled) {
           return
         }
 
         setSkills(s)
-        setToolsets(t)
+        setToolsets(ts)
       })
-      .catch(err => notifyError(err, 'Capabilities failed to load'))
+      .catch(err => notifyError(err, t('settings:tools.loadFailed')))
 
     return () => void (cancelled = true)
-  }, [])
+  }, [t])
 
   const refreshToolsets = useCallback(() => {
     getToolsets()
       .then(setToolsets)
-      .catch(err => notifyError(err, 'Toolsets failed to refresh'))
-  }, [])
+      .catch(err => notifyError(err, t('settings:tools.refreshFailed')))
+  }, [t])
 
   const filteredSkills = useMemo(() => {
     if (!skills) {
@@ -62,16 +64,16 @@ export function ToolsSettings({ query }: SearchProps) {
     const q = query.trim().toLowerCase()
 
     return toolsets
-      .filter(t => {
+      .filter(ts => {
         if (!q) {
           return true
         }
 
         return (
-          includesQuery(t.name, q) ||
-          includesQuery(t.label, q) ||
-          includesQuery(t.description, q) ||
-          toolNames(t).some(n => includesQuery(n, q))
+          includesQuery(ts.name, q) ||
+          includesQuery(ts.label, q) ||
+          includesQuery(ts.description, q) ||
+          toolNames(ts).some(n => includesQuery(n, q))
         )
       })
       .sort((a, b) => asText(a.label || a.name).localeCompare(asText(b.label || b.name)))
@@ -96,11 +98,11 @@ export function ToolsSettings({ query }: SearchProps) {
       setSkills(c => c?.map(s => (s.name === skill.name ? { ...s, enabled } : s)) ?? c)
       notify({
         kind: 'success',
-        title: enabled ? 'Skill enabled' : 'Skill disabled',
-        message: `${skill.name} applies to new sessions.`
+        title: enabled ? t('settings:tools.skillEnabled') : t('settings:tools.skillDisabled'),
+        message: t('settings:tools.skillUpdated', { name: skill.name })
       })
     } catch (err) {
-      notifyError(err, `Failed to update ${skill.name}`)
+      notifyError(err, t('settings:tools.skillUpdateFailed', { name: skill.name }))
     } finally {
       setSavingSkill(null)
     }
@@ -111,27 +113,33 @@ export function ToolsSettings({ query }: SearchProps) {
 
     try {
       await toggleToolset(toolset.name, enabled)
-      setToolsets(c => c?.map(t => (t.name === toolset.name ? { ...t, enabled, available: enabled } : t)) ?? c)
+      setToolsets(c => c?.map(ts => (ts.name === toolset.name ? { ...ts, enabled, available: enabled } : ts)) ?? c)
+      const label = asText(toolset.label || toolset.name)
       notify({
         kind: 'success',
-        title: enabled ? 'Toolset enabled' : 'Toolset disabled',
-        message: `${asText(toolset.label || toolset.name)} applies to new sessions.`
+        title: enabled ? t('settings:tools.toolsetEnabled') : t('settings:tools.toolsetDisabled'),
+        message: t('settings:tools.toolsetUpdated', { name: label })
       })
     } catch (err) {
-      notifyError(err, `Failed to update ${asText(toolset.label || toolset.name)}`)
+      const label = asText(toolset.label || toolset.name)
+      notifyError(err, t('settings:tools.toolsetUpdateFailed', { name: label }))
     } finally {
       setSavingToolset(null)
     }
   }
 
   if (!skills || !toolsets) {
-    return <LoadingState label="Loading skills and toolsets..." />
+    return <LoadingState label={t('settings:tools.loading')} />
   }
 
   return (
     <SettingsContent>
       <div className="mb-6">
-        <SectionHeading icon={Brain} meta={`${filteredSkills.filter(s => s.enabled).length} enabled`} title="Skills" />
+        <SectionHeading
+          icon={Brain}
+          meta={t('settings:tools.skillsEnabled', { count: filteredSkills.filter(s => s.enabled).length })}
+          title={t('settings:tools.skills')}
+        />
         {skillGroups.map(([category, list]) => (
           <div className="mt-4 first:mt-0" key={category}>
             <div className="mb-1 text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
@@ -160,8 +168,8 @@ export function ToolsSettings({ query }: SearchProps) {
       <div className="mb-6">
         <SectionHeading
           icon={Wrench}
-          meta={`${filteredToolsets.filter(t => t.enabled).length} enabled`}
-          title="Toolsets"
+          meta={t('settings:tools.skillsEnabled', { count: filteredToolsets.filter(ts => ts.enabled).length })}
+          title={t('settings:tools.toolsets')}
         />
         <div className="divide-y divide-border/40">
           {filteredToolsets.map(toolset => {
@@ -175,17 +183,17 @@ export function ToolsSettings({ query }: SearchProps) {
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       aria-expanded={expanded}
-                      aria-label={`Configure ${label}`}
+                      aria-label={t('settings:tools.configureAria', { name: label })}
                       className="cursor-pointer rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                       onClick={() => setExpandedToolset(c => (c === toolset.name ? null : toolset.name))}
                       type="button"
                     >
                       <Pill tone={toolset.configured ? 'primary' : 'muted'}>
-                        {toolset.configured ? 'Configured' : 'Needs keys'}
+                        {toolset.configured ? t('settings:tools.configured') : t('settings:tools.needsKeys')}
                       </Pill>
                     </button>
                     <Switch
-                      aria-label={`Toggle ${label} toolset`}
+                      aria-label={t('settings:tools.toggleAria', { name: label })}
                       checked={toolset.enabled}
                       disabled={savingToolset === toolset.name}
                       onCheckedChange={c => void handleToggleToolset(toolset, c)}
@@ -196,17 +204,17 @@ export function ToolsSettings({ query }: SearchProps) {
                   <>
                     {tools.length > 0 && (
                       <div className="mt-3 flex flex-wrap gap-1">
-                        {tools.slice(0, 10).map(t => (
+                        {tools.slice(0, 10).map(name => (
                           <span
                             className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[0.64rem] text-muted-foreground"
-                            key={t}
+                            key={name}
                           >
-                            {t}
+                            {name}
                           </span>
                         ))}
                         {tools.length > 10 && (
                           <span className="rounded-md bg-muted px-1.5 py-0.5 text-[0.64rem] text-muted-foreground">
-                            +{tools.length - 10} more
+                            {t('settings:tools.more', { count: tools.length - 10 })}
                           </span>
                         )}
                       </div>
