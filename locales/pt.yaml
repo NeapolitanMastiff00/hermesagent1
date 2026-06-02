@@ -84,6 +84,26 @@ gateway:
     nav_next:              "seguinte → `/commands {page}`"
     out_of_range:          "_(A página solicitada {requested} estava fora do intervalo, a mostrar a página {page}.)_"
 
+  confirm:
+    title:                 "⚠️ **Confirmar /{command}**"
+    detail_new:            "Isso inicia uma nova sessao e descarta o historico de conversa atual."
+    detail_undo:           "Isso remove a ultima troca usuario/assistente do historico."
+    detail_undo_n: "Isso removerá os últimos {n} turnos do usuário do histórico."
+    choose:                "Escolha:"
+    once:                  "• **Aprovar uma vez** — prosseguir apenas desta vez"
+    always:                "• **Sempre aprovar** — prosseguir e silenciar este prompt permanentemente"
+    cancel:                "• **Cancelar** — manter a conversa atual"
+    fallback:              "_Fallback de texto: responda `/approve`, `/always` ou `/cancel`._"
+    cancelled:             "🟡 /{command} cancelado. Conversa inalterada."
+    always_note:           "ℹ️ Os futuros /clear, /new, /reset e /undo serao executados sem confirmacao. Reative via `approvals.destructive_slash_confirm: true` em config.yaml."
+
+  shutdown:
+    restarting: "reiniciando"
+    shutting_down: "desligando"
+    restart_hint: "Sua tarefa atual será interrompida. Envie uma mensagem após o reinício e tentarei retomar de onde você parou."
+    stop_hint: "Sua tarefa atual será interrompida."
+    message: "⚠️ Gateway {action} — {hint}"
+
   compress:
     not_enough:            "Não há conversa suficiente para comprimir (são necessárias pelo menos 4 mensagens)."
     no_provider:           "Nenhum fornecedor configurado — não é possível comprimir."
@@ -353,3 +373,24 @@ gateway:
     session_db_unavailable_prefix: "Base de dados de sessões indisponível"
     session_not_found:           "Sessão não encontrada na base de dados."
     warn_passthrough:            "⚠️ {error}"
+
+ui:
+  help_header: "(^_^)? Comandos disponíveis"
+  tip: "Dica：digite sua mensagem para conversar com Hermes！"
+  multiline: "Multilinha：Alt+Enter para nova linha"
+  draft_editor: "Editor de rascunhos：Ctrl+G（Alt+G no VSCode/Cursor）"
+  skill_commands: "Comandos de habilidades"
+  skill_bundles: "Pacotes de habilidades"
+  installed: "instalado(s)"
+  skills_suffix: "habilidades"
+  unknown_command: "Comando desconhecido：{cmd}"
+  type_help: "Digite /help para ver os comandos disponíveis"
+
+approval_delegation:
+  admin_approved: "✅ Comando aprovado pelo administrador. Retomando..."
+  admin_denied: "❌ Comando negado pelo administrador."
+  approval_expired: "⏰ A solicitação de aprovação expirou (o administrador não respondeu)."
+  approval_request: "🔐 **Delegação de aprovação** — Comando perigoso requer aprovação do administrador\nUsuário: {user} (de {platform})\nMotivo: {desc}\n```\n{cmd}\n```\nResponda /approve para aprovar | /deny para negar"
+  denied_request: "❌ Solicitação negada pelo administrador."
+  no_admin_reachable: "⚠️ Não foi possível contatar o administrador. A solicitação de aprovação continuará na sua sessão."
+  waiting_for_admin: "⏳ Aprovação necessária. Notificando administrador...\n> {desc}"

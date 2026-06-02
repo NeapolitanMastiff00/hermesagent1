@@ -84,6 +84,13 @@ gateway:
     nav_next:              "következő → `/commands {page}`"
     out_of_range:          "_(A kért {requested}. oldal a tartományon kívül esik, a(z) {page}. oldal jelenik meg.)_"
 
+  shutdown:
+    restarting: "újraindítás"
+    shutting_down: "leállítás"
+    restart_hint: "A jelenlegi feladata megszakításra kerül. Az újraindítás után küldjön egy üzenetet, és megpróbálom onnan folytatni, ahol abbahagyta."
+    stop_hint: "A jelenlegi feladata megszakításra kerül."
+    message: "⚠️ Átjáró {action} — {hint}"
+
   compress:
     not_enough:            "Nincs elég beszélgetés a tömörítéshez (legalább 4 üzenet kell)."
     no_provider:           "Nincs konfigurált szolgáltató — nem lehet tömöríteni."
@@ -353,3 +360,37 @@ gateway:
     session_db_unavailable_prefix: "A munkamenet-adatbázis nem érhető el"
     session_not_found:           "A munkamenet nem található az adatbázisban."
     warn_passthrough:            "⚠️ {error}"
+
+  confirm:
+    title: "⚠️ **Megerősítés /{command}**"
+    detail_new: "Ez egy új munkamenetet indít, és eldobja a jelenlegi beszélgetés előzményeit."
+    detail_undo: "Ez eltávolítja az utolsó felhasználó/segítő cserét az előzményekből."
+    detail_undo_n: "Ez eltávolítja az utolsó {n} felhasználói kört az előzményekből."
+    choose: "Válasszon:"
+    once: "• **Egyszeri engedély** — csak ez alkalommal"
+    always: "• **Mindig engedélyez** — végrehajtás és nem kérdez újra"
+    cancel: "• **Mégse** — megtartja a jelenlegi beszélgetést"
+    fallback: "_Szöveges válasz: küldj `/approve`, `/always` vagy `/cancel`._"
+    cancelled: "🟡 /{command} megszakítva. A beszélgetés változatlan."
+    always_note: "ℹ️ A /clear, /new, /reset és /undo többé nem kér megerősítést."
+
+ui:
+  help_header: "(^_^)? Elérhető parancsok"
+  tip: "Tipp：írja be üzenetét a Hermesszel való csevegéshez！"
+  multiline: "Többsoros：Alt+Enter új sorhoz"
+  draft_editor: "Piszkozatszerkesztő：Ctrl+G（Alt+G a VSCode/Cursorban）"
+  skill_commands: "Képesség parancsok"
+  skill_bundles: "Képesség csomagok"
+  installed: "telepítve"
+  skills_suffix: "képesség"
+  unknown_command: "Ismeretlen parancs：{cmd}"
+  type_help: "Írja be /help az elérhető parancsokért"
+
+approval_delegation:
+  admin_approved: "✅ Parancs jóváhagyva az adminisztrátor által. Folytatás..."
+  admin_denied: "❌ Parancs elutasítva az adminisztrátor által."
+  approval_expired: "⏰ A jóváhagyási kérelem lejárt (az adminisztrátor nem válaszolt)."
+  approval_request: "🔐 **Jóváhagyási delegáció** — Veszélyes parancs adminisztrátori jóváhagyást igényel\nFelhasználó: {user} ({platform}ról)\nOk: {desc}\n```\n{cmd}\n```\nVálaszolj /approve a jóváhagyáshoz | /deny az elutasításhoz"
+  denied_request: "❌ Kérelem elutasítva az adminisztrátor által."
+  no_admin_reachable: "⚠️ Nem sikerült elérni az adminisztrátort. A jóváhagyási kérelem a munkamenetben folytatódik."
+  waiting_for_admin: "⏳ Jóváhagyás szükséges. Adminisztrátor értesítése...\n> {desc}"

@@ -1481,6 +1481,25 @@ _RST = "\033[0m"
 _STREAM_PAD = "    "  # 4-space indent for streamed response text (matches Panel padding)
 
 
+def _display_width(text: str) -> int:
+    """Return the terminal display width of *text*, accounting for CJK characters.
+
+    CJK ideographs and fullwidth forms occupy 2 terminal columns each.
+    Falls back to len() if unicodedata is unavailable.
+    """
+    try:
+        import unicodedata
+        width = 0
+        for ch in text:
+            if unicodedata.east_asian_width(ch) in ("W", "F"):
+                width += 2
+            else:
+                width += 1
+        return width
+    except Exception:
+        return len(text)
+
+
 def _hex_to_ansi(hex_color: str, *, bold: bool = False) -> str:
     """Convert a hex color like '#268bd2' to a true-color ANSI escape.
 
@@ -4958,14 +4977,21 @@ class HermesCLI:
             _quiet_mode = getattr(self, "tool_progress_mode", "full") == "off"
             if not session_meta:
                 if _quiet_mode:
-                    print(f"Session not found: {self.session_id}", file=sys.stderr)
-                    print(
-                        "Use a session ID from a previous CLI run (hermes sessions list).",
-                        file=sys.stderr,
-                    )
+                    try:
+                        from agent.i18n import t as _t
+                        print(_t("ui.session_not_found", "Session not found: {session_id}").format(session_id=self.session_id), file=sys.stderr)
+                        print(_t("ui.resume_hint", "Use a session ID from a previous CLI run (hermes sessions list)."), file=sys.stderr)
+                    except Exception:
+                        print(f"Session not found: {self.session_id}", file=sys.stderr)
+                        print("Use a session ID from a previous CLI run (hermes sessions list).", file=sys.stderr)
                 else:
-                    _cprint(f"\033[1;31mSession not found: {self.session_id}{_RST}")
-                    _cprint(f"{_DIM}Use a session ID from a previous CLI run (hermes sessions list).{_RST}")
+                    try:
+                        from agent.i18n import t as _t
+                        _cprint(f"\033[1;31m{_t('ui.session_not_found', 'Session not found: {session_id}').format(session_id=self.session_id)}{_RST}")
+                        _cprint(f"{_DIM}{_t('ui.resume_hint', 'Use a session ID from a previous CLI run (hermes sessions list).')}{_RST}")
+                    except Exception:
+                        _cprint(f"\033[1;31mSession not found: {self.session_id}{_RST}")
+                        _cprint(f"{_DIM}Use a session ID from a previous CLI run (hermes sessions list).{_RST}")
                 return False
             # If the requested session is the (empty) head of a compression
             # chain, walk to the descendant that actually holds the messages.
@@ -6074,31 +6100,49 @@ class HermesCLI:
 
     def show_help(self):
         """Display help information with categorized commands."""
-        from hermes_cli.commands import COMMANDS_BY_CATEGORY
+        from hermes_cli.commands import COMMANDS_BY_CATEGORY, translate_cmd_desc
+        try:
+            from agent.i18n import t as _t
+        except Exception:
+            def _t(key, default=""):
+                return default
 
         try:
             from hermes_cli.skin_engine import get_active_help_header
-            header = get_active_help_header("(^_^)? Available Commands")
+            header = get_active_help_header(_t("ui.help_header", "(^_^)? Available Commands"))
         except Exception:
-            header = "(^_^)? Available Commands"
-        header = (header or "").strip() or "(^_^)? Available Commands"
+            header = _t("ui.help_header", "(^_^)? Available Commands")
+        header = (header or "").strip() or _t("ui.help_header", "(^_^)? Available Commands")
         inner_width = 55
-        if len(header) > inner_width:
-            header = header[:inner_width]
+        # Use display-width for CJK-aware truncation and centering
+        if _display_width(header) > inner_width:
+            # Truncate by display width, not character count
+            truncated = ""
+            for ch in header:
+                if _display_width(truncated + ch) > inner_width:
+                    break
+                truncated += ch
+            header = truncated
+        pad = max(0, inner_width - _display_width(header))
+        left_pad = pad // 2
+        right_pad = pad - left_pad
         _cprint(f"\n{_BOLD}+{'-' * inner_width}+{_RST}")
-        _cprint(f"{_BOLD}|{header:^{inner_width}}|{_RST}")
+        _cprint(f"{_BOLD}|{' ' * left_pad}{header}{' ' * right_pad}|{_RST}")
         _cprint(f"{_BOLD}+{'-' * inner_width}+{_RST}")
 
         for category, commands in COMMANDS_BY_CATEGORY.items():
-            _cprint(f"\n  {_BOLD}── {category} ──{_RST}")
+            cat_label = _t(f"cat.{category}", category)
+            _cprint(f"\n  {_BOLD}── {cat_label} ──{_RST}")
             for cmd, desc in commands.items():
                 if not self._command_available(cmd):
                     continue
-                ChatConsole().print(f"    [bold {_accent_hex()}]{cmd:<15}[/] [dim]-[/] {_escape(desc)}")
+                cmd_name = cmd.lstrip("/")
+                translated = translate_cmd_desc(cmd_name, desc)
+                ChatConsole().print(f"    [bold {_accent_hex()}]{cmd:<15}[/] [dim]-[/] {_escape(translated)}")
 
         skill_commands = _ensure_skill_commands()
         if skill_commands:
-            _cprint(f"\n  ⚡ {_BOLD}Skill Commands{_RST} ({len(skill_commands)} installed):")
+            _cprint(f"\n  ⚡ {_BOLD}{_t('ui.skill_commands', 'Skill Commands')}{_RST} ({len(skill_commands)} {_t('ui.installed', 'installed')}):")
             for cmd, info in sorted(skill_commands.items()):
                 ChatConsole().print(
                     f"    [bold {_accent_hex()}]{cmd:<22}[/] [dim]-[/] {_escape(info['description'])}"
@@ -6106,38 +6150,45 @@ class HermesCLI:
 
         _bundles_now = get_skill_bundles()
         if _bundles_now:
-            _cprint(f"\n  ▣ {_BOLD}Skill Bundles{_RST} ({len(_bundles_now)} installed):")
+            _cprint(f"\n  ▣ {_BOLD}{_t('ui.skill_bundles', 'Skill Bundles')}{_RST} ({len(_bundles_now)} {_t('ui.installed', 'installed')}):")
             for cmd, info in sorted(_bundles_now.items()):
                 skill_count = len(info.get("skills", []))
-                desc = info.get("description") or f"Load {skill_count} skills"
+                desc = info.get("description") or _t("ui.load_skills", "Load {count} skills").format(count=skill_count)
                 ChatConsole().print(
                     f"    [bold {_accent_hex()}]{cmd:<22}[/] [dim]-[/] "
-                    f"{_escape(desc)} [dim]({skill_count} skills)[/]"
+                    f"{_escape(desc)} [dim]({skill_count} {_t('ui.skills_suffix', 'skills')})[/]"
                 )
 
-        _cprint(f"\n  {_DIM}Tip: Just type your message to chat with Hermes!{_RST}")
-        _cprint(f"  {_DIM}Multi-line: Alt+Enter for a new line{_RST}")
-        _cprint(f"  {_DIM}Draft editor: Ctrl+G (Alt+G in VSCode/Cursor){_RST}")
+        _cprint(f"\n  {_DIM}{_t('ui.tip', 'Tip: Just type your message to chat with Hermes!')}{_RST}")
+        _cprint(f"  {_DIM}{_t('ui.multiline', 'Multi-line: Alt+Enter for a new line')}{_RST}")
+        _cprint(f"  {_DIM}{_t('ui.draft_editor', 'Draft editor: Ctrl+G (Alt+G in VSCode/Cursor)')}{_RST}")
         if _is_termux_environment():
-            _cprint(f"  {_DIM}Attach image: /image {_termux_example_image_path()} or start your prompt with a local image path{_RST}\n")
+            _cprint(f"  {_DIM}{_t('ui.attach_image', 'Attach image: /image {path} or start your prompt with a local image path').format(path=_termux_example_image_path())}{_RST}\n")
         else:
-            _cprint(f"  {_DIM}Paste image: Alt+V (or /paste){_RST}\n")
+            _cprint(f"  {_DIM}{_t('ui.paste_image', 'Paste image: Alt+V (or /paste)')}{_RST}\n")
     
     def show_tools(self):
         """Display available tools with kawaii ASCII art."""
+        try:
+            from agent.i18n import t as _t
+        except Exception:
+            def _t(key, default=""):
+                return default
         tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets, quiet_mode=True)
         
         if not tools:
-            print("(;_;) No tools available")
+            print(_t("ui.no_tools", "(;_;) No tools available"))
             return
         
         # Header
         print()
-        title = "(^_^)/ Available Tools"
+        title = _t("ui.tools_header", "(^_^)/ Available Tools")
         width = 78
-        pad = width - len(title)
+        pad = max(0, width - _display_width(title))
+        left_pad = pad // 2
+        right_pad = pad - left_pad
         print("+" + "-" * width + "+")
-        print("|" + " " * (pad // 2) + title + " " * (pad - pad // 2) + "|")
+        print("|" + " " * left_pad + title + " " * right_pad + "|")
         print("+" + "-" * width + "+")
         print()
         
@@ -6148,7 +6199,8 @@ class HermesCLI:
             toolset = get_toolset_for_tool(name) or "unknown"
             if toolset not in toolsets:
                 toolsets[toolset] = []
-            desc = tool["function"].get("description", "")
+            raw_desc = tool["function"].get("description", "")
+            desc = _t(f"tool.{name}", raw_desc)
             # First sentence: split on ". " (period+space) to avoid breaking on "e.g." or "v2.0"
             desc = desc.split("\n")[0]
             if ". " in desc:
@@ -6159,10 +6211,12 @@ class HermesCLI:
         for toolset in sorted(toolsets.keys()):
             print(f"  [{toolset}]")
             for name, desc in toolsets[toolset]:
-                print(f"    * {name:<20} - {desc}")
+                # CJK-aware alignment: pad name to 20 display-columns
+                name_pad = max(0, 20 - _display_width(name))
+                print(f"    * {name}{' ' * name_pad} - {desc}")
             print()
         
-        print(f"  Total: {len(tools)} tools  ヽ(^o^)ノ")
+        print(f"  {_t('ui.tools_total', 'Total: {count} tools').format(count=len(tools))}  ヽ(^o^)ノ")
         print()
 
     def _handle_tools_command(self, cmd: str):
@@ -8827,6 +8881,12 @@ class HermesCLI:
         elif canonical == "reload":
             from hermes_cli.config import reload_env
             count = reload_env()
+            # Also reload i18n translations (locale may have changed)
+            try:
+                from agent.i18n import reload_translations
+                reload_translations()
+            except Exception:
+                pass
             print(f"  Reloaded .env ({count} var(s) updated)")
         elif canonical == "reload-mcp":
             # Interactive reload: confirm first (unless the user has opted out).
@@ -9041,8 +9101,13 @@ class HermesCLI:
                     full_name = matches[0]
                     if full_name == typed_base:
                         # Already an exact token — no expansion possible; fall through
-                        _cprint(f"\033[1;31mUnknown command: {cmd_lower}{_RST}")
-                        _cprint(f"{_DIM}{_ACCENT}Type /help for available commands{_RST}")
+                        try:
+                            from agent.i18n import t as _t
+                            _cprint(f"\033[1;31m{_t('ui.unknown_command', 'Unknown command: {cmd}').format(cmd=cmd_lower)}{_RST}")
+                            _cprint(f"{_DIM}{_ACCENT}{_t('ui.type_help', 'Type /help for available commands')}{_RST}")
+                        except Exception:
+                            _cprint(f"\033[1;31mUnknown command: {cmd_lower}{_RST}")
+                            _cprint(f"{_DIM}{_ACCENT}Type /help for available commands{_RST}")
                     else:
                         remainder = cmd_original.strip()[len(typed_base):]
                         full_cmd = full_name + remainder

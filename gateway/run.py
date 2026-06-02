@@ -230,21 +230,19 @@ def _redact_gateway_user_facing_secrets(text: str) -> str:
 def _gateway_provider_error_reply(text: str) -> str:
     """Map raw provider/API errors to a short user-safe Telegram reply."""
     if _GATEWAY_AUTH_ERROR_RE.search(text):
-        return (
-            "⚠️ Provider authentication failed. Check the configured credentials; "
-            "raw provider details are in the gateway logs."
-        )
+        return t("gateway.error.auth_failed",
+                 "⚠️ Provider authentication failed. Check the configured credentials; "
+                 "raw provider details are in the gateway logs.")
     if _GATEWAY_PROVIDER_POLICY_RE.search(text):
-        return (
-            "⚠️ The model provider rejected the request. I kept the raw provider "
-            "error out of chat; check gateway logs for details or try rephrasing."
-        )
+        return t("gateway.error.policy_rejected",
+                 "⚠️ The model provider rejected the request. I kept the raw provider "
+                 "error out of chat; check gateway logs for details or try rephrasing.")
     if _GATEWAY_RATE_LIMIT_RE.search(text):
-        return "⏱️ The model provider is rate-limiting requests. Please wait a moment and try again."
-    return (
-        "⚠️ The model provider failed after retries. I kept raw provider details "
-        "out of chat; check gateway logs for diagnostics."
-    )
+        return t("gateway.error.rate_limited",
+                 "⏱️ The model provider is rate-limiting requests. Please wait a moment and try again.")
+    return t("gateway.error.provider_failed",
+             "⚠️ The model provider failed after retries. I kept raw provider details "
+             "out of chat; check gateway logs for diagnostics.")
 
 
 _GATEWAY_PROVIDER_ERROR_SHAPE_RE = re.compile(
@@ -1680,25 +1678,25 @@ def _normalize_empty_agent_response(
             for p in ("context", "token", "too large", "too long", "exceed", "payload")
         ) or ("400" in error_str and history_len > 50)
         if is_context_failure:
-            return (
-                "⚠️ Session too large for the model's context window.\n"
-                "Use /compact to compress the conversation, or "
-                "/reset to start fresh."
-            )
-        return (
-            f"The request failed: {str(error_detail)[:300]}\n"
-            "Try again or use /reset to start a fresh session."
-        )
+            return t("gateway.error.context_too_large",
+                     "⚠️ Session too large for the model's context window.\n"
+                     "Use /compact to compress the conversation, or "
+                     "/reset to start fresh.")
+        return t("gateway.error.request_failed",
+                 "The request failed: {error}\n"
+                 "Try again or use /reset to start a fresh session."
+                 ).format(error=str(error_detail)[:300])
 
     api_calls = int(agent_result.get("api_calls", 0) or 0)
     if api_calls > 0 and not agent_result.get("interrupted"):
         if agent_result.get("partial"):
             err = agent_result.get("error", "processing incomplete")
-            return f"⚠️ Processing stopped: {str(err)[:200]}. Try again."
-        return (
-            "⚠️ Processing completed but no response was generated. "
-            "This may be a transient error — try sending your message again."
-        )
+            return t("gateway.error.processing_stopped",
+                     "⚠️ Processing stopped: {error}. Try again."
+                     ).format(error=str(err)[:200])
+        return t("gateway.error.no_response",
+                 "⚠️ Processing completed but no response was generated. "
+                 "This may be a transient error — try sending your message again.")
 
     return response
 
@@ -3307,9 +3305,13 @@ class GatewayRunner:
             thread_meta = self._thread_metadata_for_source(event.source, reply_anchor)
             if self._queue_during_drain_enabled():
                 self._queue_or_replace_pending_event(session_key, event)
-                message = f"⏳ Gateway {self._status_action_gerund()} — queued for the next turn after it comes back."
+                message = t("gateway.busy.queued_during_drain",
+                            "⏳ Gateway {action} — queued for the next turn after it comes back."
+                            ).format(action=self._status_action_gerund())
             else:
-                message = f"⏳ Gateway is {self._status_action_gerund()} and is not accepting another turn right now."
+                message = t("gateway.busy.not_accepting",
+                            "⏳ Gateway is {action} and is not accepting another turn right now."
+                            ).format(action=self._status_action_gerund())
 
             await adapter._send_with_retry(
                 chat_id=event.source.chat_id,
@@ -3460,26 +3462,34 @@ class GatewayRunner:
         status_detail = f" ({', '.join(status_parts)})" if status_parts else ""
         if is_steer_mode:
             message = (
-                f"⏩ Steered into current run{status_detail}. "
-                f"Your message arrives after the next tool call."
+                t("gateway.busy.steered",
+                  "⏩ Steered into current run{detail}. "
+                  "Your message arrives after the next tool call."
+                  ).format(detail=status_detail)
             )
         elif is_queue_mode and demoted_for_subagents:
             # #30170 — explain the demotion so the user knows their
             # follow-up didn't accidentally kill the subagent and
             # discovers `/stop` as the explicit escape hatch.
             message = (
-                f"⏳ Subagent working{status_detail} — your message is queued for "
-                f"when it finishes (use /stop to cancel everything)."
+                t("gateway.busy.subagent_queued",
+                  "⏳ Subagent working{detail} — your message is queued for "
+                  "when it finishes (use /stop to cancel everything)."
+                  ).format(detail=status_detail)
             )
         elif is_queue_mode:
             message = (
-                f"⏳ Queued for the next turn{status_detail}. "
-                f"I'll respond once the current task finishes."
+                t("gateway.busy.queued",
+                  "⏳ Queued for the next turn{detail}. "
+                  "I'll respond once the current task finishes."
+                  ).format(detail=status_detail)
             )
         else:
             message = (
-                f"⚡ Interrupting current task{status_detail}. "
-                f"I'll respond to your message shortly."
+                t("gateway.busy.interrupting",
+                  "⚡ Interrupting current task{detail}. "
+                  "I'll respond to your message shortly."
+                  ).format(detail=status_detail)
             )
 
         # First-touch onboarding: the very first time a user sends a message
@@ -3579,14 +3589,15 @@ class GatewayRunner:
         active = self._snapshot_running_agents()
         restart_source = self._restart_command_source if self._restart_requested else None
 
-        action = "restarting" if self._restart_requested else "shutting down"
+        action = t("gateway.shutdown.restarting", "restarting") if self._restart_requested else t("gateway.shutdown.shutting_down", "shutting down")
         hint = (
-            "Your current task will be interrupted. "
-            "Send any message after restart and I'll try to resume where you left off."
+            t("gateway.shutdown.restart_hint",
+              "Your current task will be interrupted. "
+              "Send any message after restart and I'll try to resume where you left off.")
             if self._restart_requested
-            else "Your current task will be interrupted."
+            else t("gateway.shutdown.stop_hint", "Your current task will be interrupted.")
         )
-        msg = f"⚠️ Gateway {action} — {hint}"
+        msg = t("gateway.shutdown.message", "⚠️ Gateway {action} — {hint}").format(action=action, hint=hint)
 
         notified: set[tuple[str, str, Optional[str]]] = set()
         for session_key in active:
@@ -4366,6 +4377,16 @@ class GatewayRunner:
         except Exception:
             logger.debug(
                 "shell-hook registration failed at gateway startup",
+                exc_info=True,
+            )
+
+        # Load approval delegation (cross-platform approval routing)
+        try:
+            from gateway.approval_delegation import register as _register_approval_delegation
+            _register_approval_delegation()
+        except Exception:
+            logger.debug(
+                "approval-delegation registration failed at gateway startup",
                 exc_info=True,
             )
 
@@ -7596,7 +7617,7 @@ class GatewayRunner:
             if event.get_command() in {"queue", "q"}:
                 queued_text = event.get_command_args().strip()
                 if not queued_text:
-                    return "Usage: /queue <prompt>"
+                    return t("gateway.queue_usage", "Usage: /queue <prompt>")
                 adapter = self.adapters.get(source.platform)
                 if adapter:
                     queued_event = MessageEvent(
@@ -7609,8 +7630,8 @@ class GatewayRunner:
                     self._enqueue_fifo(_quick_key, queued_event, adapter)
                 depth = self._queue_depth(_quick_key, adapter=self.adapters.get(source.platform))
                 if depth <= 1:
-                    return "Queued for the next turn."
-                return f"Queued for the next turn. ({depth} queued)"
+                    return t("gateway.queued_simple", "Queued for the next turn.")
+                return t("gateway.queue_queued", "Queued for the next turn. ({depth} queued)").format(depth=depth)
 
             # /steer <prompt> — inject mid-run after the next tool call.
             # Unlike /queue (turn boundary), /steer lands BETWEEN tool-call
@@ -7620,7 +7641,7 @@ class GatewayRunner:
             if _cmd_def_inner and _cmd_def_inner.name == "steer":
                 steer_text = event.get_command_args().strip()
                 if not steer_text:
-                    return "Usage: /steer <prompt>"
+                    return t("gateway.steer_usage", "Usage: /steer <prompt>")
                 running_agent = self._running_agents.get(_quick_key)
                 if running_agent is _AGENT_PENDING_SENTINEL:
                     # Agent hasn't started yet — queue as turn-boundary fallback.
@@ -7634,7 +7655,7 @@ class GatewayRunner:
                             channel_prompt=event.channel_prompt,
                         )
                         adapter._pending_messages[_quick_key] = queued_event
-                    return "Agent still starting — /steer queued for the next turn."
+                    return t("gateway.agent_starting", "Agent still starting — /steer queued for the next turn.")
                 if running_agent and hasattr(running_agent, "steer"):
                     try:
                         accepted = running_agent.steer(steer_text)
@@ -7643,8 +7664,8 @@ class GatewayRunner:
                         return f"⚠️ Steer failed: {exc}"
                     if accepted:
                         preview = steer_text[:60] + ("..." if len(steer_text) > 60 else "")
-                        return f"⏩ Steer queued — arrives after the next tool call: '{preview}'"
-                    return "Steer rejected (empty payload)."
+                        return t("gateway.steer_accepted", "⏩ Steer queued — arrives after the next tool call: '{preview}'").format(preview=preview)
+                    return t("gateway.steer_empty", "Steer rejected (empty payload).")
                 # Running agent is missing or lacks steer() — fall back to queue.
                 adapter = self.adapters.get(source.platform)
                 if adapter:
@@ -7656,11 +7677,11 @@ class GatewayRunner:
                         channel_prompt=event.channel_prompt,
                     )
                     adapter._pending_messages[_quick_key] = queued_event
-                return "No active agent — /steer queued for the next turn."
+                return t("gateway.no_active_agent", "No active agent — /steer queued for the next turn.")
 
             # /model must not be used while the agent is running.
             if _cmd_def_inner and _cmd_def_inner.name == "model":
-                return "Agent is running — wait or /stop first, then switch models."
+                return t("gateway.agent_running_model", "Agent is running — wait or /stop first, then switch models.")
 
             # /codex-runtime must not be used while the agent is running.
             # Switching mid-turn would split a turn across two transports.
@@ -7972,10 +7993,9 @@ class GatewayRunner:
                 event=event,
                 command="new",
                 title="/new",
-                detail=(
+                detail=t("gateway.confirm.detail_new",
                     "This starts a fresh session and discards the current "
-                    "conversation history."
-                ),
+                    "conversation history."),
                 execute=_do_reset,
             )
 
@@ -8054,9 +8074,9 @@ class GatewayRunner:
                 except (ValueError, IndexError):
                     _undo_n = 1
             _undo_detail = (
-                "This removes the last user/assistant exchange from history."
+                t("gateway.confirm.detail_undo", "This removes the last user/assistant exchange from history.")
                 if _undo_n == 1
-                else f"This removes the last {_undo_n} user turns from history."
+                else t("gateway.confirm.detail_undo_n", "This removes the last {n} user turns from history.").format(n=_undo_n)
             )
             return await self._maybe_confirm_destructive_slash(
                 event=event,
@@ -8174,7 +8194,7 @@ class GatewayRunner:
                                 output = redact_sensitive_text(output)
                             return output if output else "Command returned no output."
                         except asyncio.TimeoutError:
-                            return "Quick command timed out (30s)."
+                            return t("gateway.quick_cmd_timeout", "Quick command timed out (30s).")
                         except Exception as e:
                             return f"Quick command error: {e}"
                     else:
@@ -8294,10 +8314,12 @@ class GatewayRunner:
                             source.platform.value if source.platform else "?",
                         )
                         return (
-                            f"Unknown command `/{command}`. "
-                            f"Type /commands to see what's available, "
-                            f"or resend without the leading slash to send "
-                            f"as a regular message."
+                            t("gateway.unknown_command",
+                              "Unknown command `/{command}`. "
+                              "Type /commands to see what's available, "
+                              "or resend without the leading slash to send "
+                              "as a regular message."
+                              ).format(command=command)
                         )
             except Exception as e:
                 logger.debug("Skill command check failed (non-fatal): %s", e)
@@ -9846,14 +9868,14 @@ class GatewayRunner:
             ctx_display = str(context_length)
 
         lines = [
-            f"◆ Model: `{model}`",
-            f"◆ Provider: {provider or 'openrouter'}",
-            f"◆ Context: {ctx_display} tokens ({ctx_source})",
+            t("gateway.reset.model", "◆ Model: `{model}`").format(model=model),
+            t("gateway.reset.provider", "◆ Provider: {provider}").format(provider=provider or 'openrouter'),
+            t("gateway.reset.context", "◆ Context: {ctx_display} tokens ({ctx_source})").format(ctx_display=ctx_display, ctx_source=ctx_source),
         ]
 
         # Show endpoint for local/custom setups
         if base_url and ("localhost" in base_url or "127.0.0.1" in base_url or "0.0.0.0" in base_url):
-            lines.append(f"◆ Endpoint: {base_url}")
+            lines.append(t("gateway.reset.endpoint", "◆ Endpoint: {base_url}").format(base_url=base_url))
 
         return "\n".join(lines)
 
@@ -9945,7 +9967,7 @@ class GatewayRunner:
             session_info = ""
 
         if new_entry:
-            header = self._telegram_topic_new_header(source) or t("gateway.reset.header_default")
+            header = self._telegram_topic_new_header(source) or t("gateway.reset.header_default", "✨ New session started")
         else:
             # No existing session, just create one
             new_entry = self.session_store.get_or_create_session(source, force_new=True)
@@ -14345,7 +14367,7 @@ class GatewayRunner:
 
         async def _on_confirm(choice: str):
             if choice == "cancel":
-                return f"🟡 /{command} cancelled. Conversation unchanged."
+                return t("gateway.confirm.cancelled", "🟡 /{command} cancelled. Conversation unchanged.").format(command=command)
             if choice == "always":
                 try:
                     from cli import save_config_value
@@ -14361,9 +14383,10 @@ class GatewayRunner:
             result = await execute()
             if choice == "always":
                 note = (
-                    "\n\nℹ️ Future /clear, /new, /reset, and /undo will run "
-                    "without confirmation. Re-enable via "
-                    "`approvals.destructive_slash_confirm: true` in config.yaml."
+                    "\n\n" + t("gateway.confirm.always_note",
+                        "ℹ️ Future /clear, /new, /reset, and /undo will run "
+                        "without confirmation. Re-enable via "
+                        "`approvals.destructive_slash_confirm: true` in config.yaml.")
                 )
                 if isinstance(result, str):
                     return result + note
@@ -14374,13 +14397,13 @@ class GatewayRunner:
             return result
 
         prompt_message = (
-            f"⚠️ **Confirm /{command}**\n\n"
-            f"{detail}\n\n"
-            "Choose:\n"
-            "• **Approve Once** — proceed this time only\n"
-            "• **Always Approve** — proceed and silence this prompt permanently\n"
-            "• **Cancel** — keep current conversation\n\n"
-            "_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
+            t("gateway.confirm.title", "⚠️ **Confirm /{command}**").format(command=command) + "\n\n"
+            + detail + "\n\n"
+            + t("gateway.confirm.choose", "Choose:") + "\n"
+            + t("gateway.confirm.once", "• **Approve Once** — proceed this time only") + "\n"
+            + t("gateway.confirm.always", "• **Always Approve** — proceed and silence this prompt permanently") + "\n"
+            + t("gateway.confirm.cancel", "• **Cancel** — keep current conversation") + "\n\n"
+            + t("gateway.confirm.fallback", "_Text fallback: reply `/approve`, `/always`, or `/cancel`._")
         )
         return await self._request_slash_confirm(
             event=event,

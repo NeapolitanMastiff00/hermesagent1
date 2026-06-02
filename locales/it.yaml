@@ -84,6 +84,13 @@ gateway:
     nav_next:              "succ → `/commands {page}`"
     out_of_range:          "_(La pagina richiesta {requested} è fuori intervallo, mostrando la pagina {page}.)_"
 
+  shutdown:
+    restarting: "riavvio"
+    shutting_down: "spegnimento"
+    restart_hint: "Il tuo task corrente verrà interrotto. Invia un messaggio dopo il riavvio e proverò a riprendere da dove hai lasciato."
+    stop_hint: "Il tuo task corrente verrà interrotto."
+    message: "⚠️ Gateway {action} — {hint}"
+
   compress:
     not_enough:            "Conversazione insufficiente da comprimere (servono almeno 4 messaggi)."
     no_provider:           "Nessun provider configurato — impossibile comprimere."
@@ -353,3 +360,37 @@ gateway:
     session_db_unavailable_prefix: "Database delle sessioni non disponibile"
     session_not_found:           "Sessione non trovata nel database."
     warn_passthrough:            "⚠️ {error}"
+
+  confirm:
+    title: "⚠️ **Conferma /{command}**"
+    detail_new: "Questo avvierà una nuova sessione e scartà la cronologia della conversazione corrente."
+    detail_undo: "Questo rimuoverà l'ultimo scambio utente/assistente dalla cronologia."
+    detail_undo_n: "Questo rimuoverà gli ultimi {n} turni dell'utente dalla cronologia."
+    choose: "Scegli:"
+    once: "• **Approva una volta** — esegui solo questa volta"
+    always: "• **Approva sempre** — esegui e non chiedere più"
+    cancel: "• **Annulla** — mantieni la conversazione corrente"
+    fallback: "_Risposta testo: invia `/approve`, `/always` o `/cancel`._"
+    cancelled: "🟡 /{command} annullato. La conversazione è invariata."
+    always_note: "ℹ️ /clear, /new, /reset e /undo non chiederanno più conferma."
+
+ui:
+  help_header: "(^_^)? Comandi disponibili"
+  tip: "Suggerimento：digita il tuo messaggio per chattare con Hermes！"
+  multiline: "Multilinea：Alt+Invio per una nuova riga"
+  draft_editor: "Editor di bozze：Ctrl+G（Alt+G in VSCode/Cursor）"
+  skill_commands: "Comandi abilità"
+  skill_bundles: "Pacchetti abilità"
+  installed: "installato/i"
+  skills_suffix: "abilità"
+  unknown_command: "Comando sconosciuto：{cmd}"
+  type_help: "Digita /help per i comandi disponibili"
+
+approval_delegation:
+  admin_approved: "✅ Comando approvato dall'amministratore. Ripresa in corso..."
+  admin_denied: "❌ Comando negato dall'amministratore."
+  approval_expired: "⏰ Richiesta di approvazione scaduta (l'amministratore non ha risposto)."
+  approval_request: "🔐 **Delega di approvazione** — Il comando pericoloso richiede l'approvazione dell'amministratore\nUtente: {user} (da {platform})\nMotivo: {desc}\n```\n{cmd}\n```\nRispondi /approve per approvare | /deny per negare"
+  denied_request: "❌ Richiesta negata dall'amministratore."
+  no_admin_reachable: "⚠️ Impossibile contattare l'amministratore. La richiesta di approvazione continuerà nella tua sessione."
+  waiting_for_admin: "⏳ Approvazione necessaria. Notifica all'amministratore...\n> {desc}"

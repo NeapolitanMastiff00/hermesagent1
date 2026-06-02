@@ -84,6 +84,13 @@ gateway:
     nav_next:              "下一頁 → `/commands {page}`"
     out_of_range:          "_（請求的第 {requested} 頁超出範圍，顯示第 {page} 頁。）_"
 
+  shutdown:
+    restarting: "正在重啟"
+    shutting_down: "正在關閉"
+    restart_hint: "你當前的任務將被中斷。重啟後發送任何訊息，我會嘗試從上次中斷的地方繼續。"
+    stop_hint: "你當前的任務將被中斷。"
+    message: "⚠️ 閘道{action} — {hint}"
+
   compress:
     not_enough:            "對話內容不足，無法壓縮（至少需要 4 則訊息）。"
     no_provider:           "未設定提供方 — 無法壓縮。"
@@ -353,3 +360,37 @@ gateway:
     session_db_unavailable_prefix: "工作階段資料庫無法使用"
     session_not_found:           "資料庫中找不到此工作階段。"
     warn_passthrough:            "⚠️ {error}"
+
+  confirm:
+    title: "⚠️ **確認 /{command}**"
+    detail_new: "這將開始一個新會話並丟棄當前對話歷史。"
+    detail_undo: "這將從歷史記錄中移除最後一輪用戶/助手交互。"
+    detail_undo_n: "這將從歷史記錄中移除最後 {n} 個用戶回合。"
+    choose: "請選擇："
+    once: "• **批准一次** — 僅此次執行"
+    always: "• **始終批准** — 執行並不再提示"
+    cancel: "• **取消** — 保留當前對話"
+    fallback: "_文字回覆：發送 `/approve`、`/always` 或 `/cancel`。_"
+    cancelled: "🟡 /{command} 已取消。對話未改變。"
+    always_note: "ℹ️ 未來的 /clear、/new、/reset 和 /undo 將不再確認。"
+
+ui:
+  help_header: "(^_^)? 可用命令"
+  tip: "提示：直接輸入訊息與Hermes聊天！"
+  multiline: "多行：Alt+Enter換行"
+  draft_editor: "草稿編輯器：Ctrl+G（VSCode/Cursor中Alt+G）"
+  skill_commands: "技能命令"
+  skill_bundles: "技能包"
+  installed: "已安裝"
+  skills_suffix: "個技能"
+  unknown_command: "未知命令：{cmd}"
+  type_help: "輸入 /help 查看可用命令"
+
+approval_delegation:
+  admin_approved: "✅ 命令已由管理員批准。正在恢復..."
+  admin_denied: "❌ 命令已被管理員拒絕。"
+  approval_expired: "⏰ 審批請求已過期（管理員未回應）。"
+  approval_request: "🔐 **審批委派** — 危險命令需要管理員批准\n發起人: {user}（來自{platform}）\n原因: {desc}\n```\n{cmd}\n```\n回覆 /approve 批准 | /deny 拒絕"
+  denied_request: "❌ 請求已被管理員拒絕。"
+  no_admin_reachable: "⚠️ 無法聯繫到管理員。審批請求將在你的會話中繼續。"
+  waiting_for_admin: "⏳ 操作需管理員審批，已通知管理員，請稍候…\n> {desc}"
