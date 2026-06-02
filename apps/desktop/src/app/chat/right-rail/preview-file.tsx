@@ -7,6 +7,7 @@ import type {
   ReactNode
 } from 'react'
 import { useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import ShikiHighlighter from 'react-shiki'
 import { Streamdown } from 'streamdown'
 
@@ -140,9 +141,9 @@ function filePathForTarget(target: PreviewTarget) {
   }
 }
 
-function formatBytes(bytes: number | undefined) {
+function formatBytes(bytes: number | undefined, unknownLabel: string) {
   if (!bytes) {
-    return 'unknown size'
+    return unknownLabel
   }
 
   const units = ['B', 'KB', 'MB', 'GB']
@@ -295,6 +296,8 @@ function MarkdownPreview({ text }: { text: string }) {
 }
 
 function PreviewToggle({ asSource, onToggle }: { asSource: boolean; onToggle: () => void }) {
+  const { t } = useTranslation()
+
   return (
     <div className="sticky top-0 z-10 flex justify-end border-b border-border/40 bg-transparent px-3 py-1 backdrop-blur">
       <button
@@ -302,7 +305,7 @@ function PreviewToggle({ asSource, onToggle }: { asSource: boolean; onToggle: ()
         onClick={onToggle}
         type="button"
       >
-        {asSource ? 'PREVIEW' : 'SOURCE'}
+        {asSource ? t('rightRail:filePreview.toggle.preview') : t('rightRail:filePreview.toggle.source')}
       </button>
     </div>
   )
@@ -329,6 +332,7 @@ function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { e
 }
 
 function SourceView({ filePath, language, text }: { filePath: string; language: string; text: string }) {
+  const { t } = useTranslation()
   const lineCount = useMemo(() => Math.max(1, text.split('\n').length), [text])
   const [selection, setSelection] = useState<LineSelection | null>(null)
   const inSelection = (line: number) => selection != null && line >= selection.start && line <= selection.end
@@ -372,7 +376,7 @@ function SourceView({ filePath, language, text }: { filePath: string; language: 
               key={line}
               onClick={event => handleLineClick(event, line)}
               onDragStart={event => handleDragStart(event, line)}
-              title="Click to select · shift-click to extend · drag to composer"
+              title={t('rightRail:filePreview.sourceHint')}
             >
               {line}
             </div>
@@ -407,6 +411,7 @@ function SourceView({ filePath, language, text }: { filePath: string; language: 
 }
 
 export function LocalFilePreview({ reloadKey, target }: { reloadKey: number; target: PreviewTarget }) {
+  const { t } = useTranslation()
   const [state, setState] = useState<LocalPreviewState>({ loading: true })
   const [forcePreview, setForcePreview] = useState(false)
   const [renderMarkdownAsSource, setRenderMarkdownAsSource] = useState(false)
@@ -481,11 +486,15 @@ export function LocalFilePreview({ reloadKey, target }: { reloadKey: number; tar
   }, [blockedByTarget, filePath, forcePreview, isImage, isText, reloadKey, target.language])
 
   if (state.loading) {
-    return <div className="grid h-full place-items-center text-xs text-muted-foreground">Loading preview…</div>
+    return (
+      <div className="grid h-full place-items-center text-xs text-muted-foreground">
+        {t('rightRail:filePreview.loading')}
+      </div>
+    )
   }
 
   if (state.error) {
-    return <PreviewEmptyState body={state.error} title="Preview unavailable" />
+    return <PreviewEmptyState body={state.error} title={t('rightRail:filePreview.unavailable')} />
   }
 
   if (
@@ -500,11 +509,14 @@ export function LocalFilePreview({ reloadKey, target }: { reloadKey: number; tar
       <PreviewEmptyState
         body={
           binary
-            ? `Previewing ${target.label} may show unreadable text.`
-            : `${target.label} is ${formatBytes(size)}. Hermes will only show the first 512 KB.`
+            ? t('rightRail:filePreview.binary.body', { label: target.label })
+            : t('rightRail:filePreview.large.body', {
+                label: target.label,
+                size: formatBytes(size, t('rightRail:filePreview.unknownSize'))
+              })
         }
-        primaryAction={{ label: 'Preview anyway', onClick: () => setForcePreview(true) }}
-        title={binary ? 'This looks like a binary file' : 'This file is large'}
+        primaryAction={{ label: t('rightRail:filePreview.previewAnyway'), onClick: () => setForcePreview(true) }}
+        title={binary ? t('rightRail:filePreview.binary.title') : t('rightRail:filePreview.large.title')}
         tone="warning"
       />
     )
@@ -531,7 +543,7 @@ export function LocalFilePreview({ reloadKey, target }: { reloadKey: number; tar
       <div className="h-full overflow-auto bg-transparent">
         {state.truncated && (
           <div className="border-b border-border/60 bg-muted/35 px-3 py-1.5 text-[0.68rem] text-muted-foreground">
-            Showing first 512 KB.
+            {t('rightRail:filePreview.truncated')}
           </div>
         )}
         {isMarkdown && <PreviewToggle asSource={!showRendered} onToggle={() => setRenderMarkdownAsSource(s => !s)} />}
@@ -546,8 +558,10 @@ export function LocalFilePreview({ reloadKey, target }: { reloadKey: number; tar
 
   return (
     <PreviewEmptyState
-      body={`${target.mimeType || 'This file type'} can still be attached as context.`}
-      title="No inline preview"
+      body={t('rightRail:filePreview.noInline.body', {
+        mimeType: target.mimeType || t('rightRail:filePreview.noInline.bodyFallback')
+      })}
+      title={t('rightRail:filePreview.noInline.title')}
     />
   )
 }

@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { triggerHaptic } from '@/lib/haptics'
@@ -54,18 +56,26 @@ export function ComposerControls({
   voiceStatus: VoiceStatus
   onDictate: () => void
 }) {
+  const { t } = useTranslation()
+
   if (conversation.active) {
     return <ConversationPill {...conversation} disabled={disabled} />
   }
 
   const showVoicePrimary = !busy && !hasComposerPayload
 
+  const submitLabel = busy
+    ? busyAction === 'queue'
+      ? t('composer:controls.aria.queue')
+      : t('common:stop')
+    : t('common:send')
+
   return (
     <div className="ml-auto flex shrink-0 items-center gap-(--composer-control-gap)">
       <DictationButton disabled={disabled} onToggle={onDictate} state={state.voice} status={voiceStatus} />
       {showVoicePrimary ? (
         <Button
-          aria-label="Start voice conversation"
+          aria-label={t('composer:controls.title.startVoice')}
           className={PRIMARY_ICON_BTN}
           disabled={disabled}
           onClick={() => {
@@ -73,17 +83,17 @@ export function ComposerControls({
             conversation.onStart()
           }}
           size="icon"
-          title="Start voice conversation"
+          title={t('composer:controls.title.startVoice')}
           type="button"
         >
           <AudioLines size={17} />
         </Button>
       ) : (
         <Button
-          aria-label={busy ? (busyAction === 'queue' ? 'Queue message' : 'Stop') : 'Send'}
+          aria-label={submitLabel}
           className={PRIMARY_ICON_BTN}
           disabled={disabled || !canSubmit}
-          title={busy ? (busyAction === 'queue' ? 'Queue message' : 'Stop') : 'Send'}
+          title={submitLabel}
           type="submit"
         >
           {busy ? (
@@ -110,24 +120,27 @@ function ConversationPill({
   onToggleMute,
   status
 }: ConversationProps & { disabled: boolean }) {
+  const { t } = useTranslation()
   const speaking = status === 'speaking'
   const listening = status === 'listening' && !muted
 
   const label =
     status === 'speaking'
-      ? 'Speaking'
+      ? t('composer:conversation.status.speaking')
       : status === 'transcribing'
-        ? 'Transcribing'
+        ? t('composer:conversation.status.transcribing')
         : status === 'thinking'
-          ? 'Thinking'
+          ? t('composer:conversation.status.thinking')
           : muted
-            ? 'Muted'
-            : 'Listening'
+            ? t('composer:conversation.status.muted')
+            : t('composer:conversation.status.listening')
+
+  const muteLabel = muted ? t('composer:conversation.aria.unmute') : t('composer:conversation.aria.mute')
 
   return (
     <div className="ml-auto flex shrink-0 items-center gap-(--composer-control-gap)">
       <Button
-        aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
+        aria-label={muteLabel}
         aria-pressed={muted}
         className={cn(GHOST_ICON_BTN, 'p-0', muted && 'bg-muted text-muted-foreground')}
         disabled={disabled}
@@ -136,7 +149,7 @@ function ConversationPill({
           onToggleMute()
         }}
         size="icon"
-        title={muted ? 'Unmute microphone' : 'Mute microphone'}
+        title={muteLabel}
         type="button"
         variant="ghost"
       >
@@ -144,34 +157,34 @@ function ConversationPill({
       </Button>
       {listening && (
         <Button
-          aria-label="Stop listening and send"
+          aria-label={t('composer:conversation.aria.stopAndSend')}
           className="h-(--composer-control-size) shrink-0 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
           disabled={disabled}
           onClick={() => {
             triggerHaptic('submit')
             onStopTurn()
           }}
-          title="Stop listening and send"
+          title={t('composer:conversation.title.stopAndSend')}
           type="button"
           variant="ghost"
         >
           <Square className="fill-current" size={11} />
-          <span>Stop</span>
+          <span>{t('common:stop')}</span>
         </Button>
       )}
       <Button
-        aria-label="End voice conversation"
+        aria-label={t('composer:conversation.aria.end')}
         className="h-(--composer-control-size) gap-1.5 rounded-full bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
         disabled={disabled}
         onClick={() => {
           triggerHaptic('close')
           onEnd()
         }}
-        title="End voice conversation"
+        title={t('composer:conversation.title.end')}
         type="button"
       >
         <ConversationIndicator level={level} listening={listening} speaking={speaking} />
-        <span>End</span>
+        <span>{t('composer:conversation.end')}</span>
       </Button>
       <span className="sr-only" role="status">
         {label}
@@ -218,10 +231,15 @@ function DictationButton({
   status: VoiceStatus
   onToggle: () => void
 }) {
+  const { t } = useTranslation()
   const active = state.active || status !== 'idle'
 
   const aria =
-    status === 'recording' ? 'Stop dictation' : status === 'transcribing' ? 'Transcribing dictation' : 'Voice dictation'
+    status === 'recording'
+      ? t('composer:dictation.aria.stop')
+      : status === 'transcribing'
+        ? t('composer:dictation.aria.transcribing')
+        : t('composer:dictation.aria.idle')
 
   return (
     <Button

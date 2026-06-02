@@ -1,4 +1,5 @@
 import type { Unstable_TriggerItem } from '@assistant-ui/core'
+import { useTranslation } from 'react-i18next'
 
 import { Codicon } from '@/components/ui/codicon'
 import { cn } from '@/lib/utils'
@@ -60,6 +61,8 @@ export function ComposerTriggerPopover({
   onPick,
   placement = 'top'
 }: ComposerTriggerPopoverProps) {
+  const { t } = useTranslation()
+
   return (
     <div
       className={placement === 'bottom' ? COMPLETION_DRAWER_BELOW_CLASS : COMPLETION_DRAWER_CLASS}
@@ -69,15 +72,19 @@ export function ComposerTriggerPopover({
       role="listbox"
     >
       {items.length === 0 ? (
-        <CompletionDrawerEmpty title={loading ? 'Looking up…' : 'No matches.'}>
+        <CompletionDrawerEmpty title={loading ? t('composer:trigger.loading') : t('composer:trigger.empty')}>
           {kind === '@' ? (
             <>
-              Try <span className="font-mono text-foreground/80">@file:</span> or{' '}
-              <span className="font-mono text-foreground/80">@folder:</span>.
+              {t('composer:trigger.hint.at', {
+                file: <span className="font-mono text-foreground/80">@file:</span>,
+                folder: <span className="font-mono text-foreground/80">@folder:</span>
+              })}
             </>
           ) : (
             <>
-              Try <span className="font-mono text-foreground/80">/help</span>.
+              {t('composer:trigger.hint.slash', {
+                help: <span className="font-mono text-foreground/80">/help</span>
+              })}
             </>
           )}
         </CompletionDrawerEmpty>

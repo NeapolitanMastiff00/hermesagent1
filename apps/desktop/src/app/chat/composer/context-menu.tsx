@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -17,6 +19,15 @@ import { cn } from '@/lib/utils'
 import { GHOST_ICON_BTN } from './controls'
 import type { ChatBarState } from './types'
 
+const SNIPPET_KEYS = [
+  { labelKey: 'composer:contextMenu.snippet.codeReview', textKey: 'composer:contextMenu.snippet.codeReview.text' },
+  {
+    labelKey: 'composer:contextMenu.snippet.implementationPlan',
+    textKey: 'composer:contextMenu.snippet.implementationPlan.text'
+  },
+  { labelKey: 'composer:contextMenu.snippet.explain', textKey: 'composer:contextMenu.snippet.explain.text' }
+] as const
+
 export function ContextMenu({
   state,
   onInsertText,
@@ -34,6 +45,12 @@ export function ContextMenu({
   onPickFolders?: () => void
   onPickImages?: () => void
 }) {
+  const { t } = useTranslation()
+
+  const atKey = (
+    <kbd className="rounded bg-muted/70 px-1 py-px font-mono text-[0.65rem]">@</kbd>
+  )
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -54,22 +71,22 @@ export function ContextMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-60" side="top" sideOffset={10}>
         <DropdownMenuLabel className="text-[0.7rem] font-medium uppercase tracking-wide text-muted-foreground/85">
-          Attach
+          {t('composer:contextMenu.section')}
         </DropdownMenuLabel>
         <ContextMenuItem disabled={!onPickFiles} icon={FileText} onSelect={onPickFiles}>
-          Files…
+          {t('composer:contextMenu.files')}
         </ContextMenuItem>
         <ContextMenuItem disabled={!onPickFolders} icon={FolderOpen} onSelect={onPickFolders}>
-          Folder…
+          {t('composer:contextMenu.folder')}
         </ContextMenuItem>
         <ContextMenuItem disabled={!onPickImages} icon={ImageIcon} onSelect={onPickImages}>
-          Images…
+          {t('composer:contextMenu.images')}
         </ContextMenuItem>
         <ContextMenuItem disabled={!onPasteClipboardImage} icon={Clipboard} onSelect={onPasteClipboardImage}>
-          Paste image
+          {t('composer:contextMenu.pasteImage')}
         </ContextMenuItem>
         <ContextMenuItem icon={Link} onSelect={onOpenUrlDialog}>
-          URL…
+          {t('composer:contextMenu.url')}
         </ContextMenuItem>
 
         <DropdownMenuSeparator />
@@ -77,16 +94,16 @@ export function ContextMenu({
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <MessageSquareText />
-            <span>Prompt snippets</span>
+            <span>{t('composer:contextMenu.snippets')}</span>
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="w-72">
-            {[
-              { label: 'Code review', text: 'Please review this for bugs, regressions, and missing tests.' },
-              { label: 'Implementation plan', text: 'Please make a concise implementation plan before changing code.' },
-              { label: 'Explain this', text: 'Please explain how this works and point me to the key files.' }
-            ].map(snippet => (
-              <ContextMenuItem icon={MessageSquareText} key={snippet.label} onSelect={() => onInsertText(snippet.text)}>
-                {snippet.label}
+            {SNIPPET_KEYS.map(snippet => (
+              <ContextMenuItem
+                icon={MessageSquareText}
+                key={snippet.labelKey}
+                onSelect={() => onInsertText(t(snippet.textKey))}
+              >
+                {t(snippet.labelKey)}
               </ContextMenuItem>
             ))}
           </DropdownMenuSubContent>
@@ -95,8 +112,7 @@ export function ContextMenu({
         <DropdownMenuSeparator />
 
         <div className="px-2 py-1 text-[0.7rem] text-muted-foreground/80">
-          Tip: type <kbd className="rounded bg-muted/70 px-1 py-px font-mono text-[0.65rem]">@</kbd> to reference files
-          inline.
+          {t('composer:contextMenu.tip', { at: atKey })}
         </div>
       </DropdownMenuContent>
     </DropdownMenu>

@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { ModelPickerDialog } from '@/components/model-picker'
 import { Button } from '@/components/ui/button'
@@ -102,30 +103,36 @@ const API_KEY_OPTIONS: ApiKeyOption[] = [
   }
 ]
 
-const PROVIDER_DISPLAY: Record<string, { order: number; title: string }> = {
-  nous: { order: 0, title: 'Nous Portal' },
-  anthropic: { order: 1, title: 'Anthropic Claude' },
-  'openai-codex': { order: 2, title: 'OpenAI Codex / ChatGPT' },
-  'minimax-oauth': { order: 3, title: 'MiniMax' },
-  'claude-code': { order: 4, title: 'Claude Code' },
-  'qwen-oauth': { order: 5, title: 'Qwen Code' }
+const PROVIDER_DISPLAY: Record<string, { order: number; key: string }> = {
+  nous: { order: 0, key: 'onboarding:providers.nousPortal' },
+  anthropic: { order: 1, key: 'onboarding:providers.anthropicClaude' },
+  'openai-codex': { order: 2, key: 'onboarding:providers.openaiCodex' },
+  'minimax-oauth': { order: 3, key: 'onboarding:providers.minimax' },
+  'claude-code': { order: 4, key: 'onboarding:providers.claudeCode' },
+  'qwen-oauth': { order: 5, key: 'onboarding:providers.qwenCode' }
 }
 
 const assetPath = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`
 
 const FLOW_SUBTITLES: Record<OAuthProvider['flow'], string> = {
-  pkce: 'Opens your browser to sign in, then continues here',
-  device_code: 'Opens a verification page in your browser — Hermes connects automatically',
-  external: 'Sign in once in your terminal, then come back to chat'
+  pkce: 'onboarding:flowSubtitles.pkce',
+  device_code: 'onboarding:flowSubtitles.deviceCode',
+  external: 'onboarding:flowSubtitles.external'
 }
 
-const providerTitle = (p: OAuthProvider) => PROVIDER_DISPLAY[p.id]?.title ?? p.name
+const providerTitle = (p: OAuthProvider, t: (key: string) => string) => {
+  const key = PROVIDER_DISPLAY[p.id]?.key
+
+  return key ? t(key) : p.name
+}
+
 const orderOf = (p: OAuthProvider) => PROVIDER_DISPLAY[p.id]?.order ?? 99
 
 const sortProviders = (providers: OAuthProvider[]) =>
   [...providers].sort((a, b) => orderOf(a) - orderOf(b) || a.name.localeCompare(b.name))
 
 export function DesktopOnboardingOverlay({ enabled, onCompleted, requestGateway }: DesktopOnboardingOverlayProps) {
+  const { t } = useTranslation()
   const onboarding = useStore($desktopOnboarding)
   const boot = useStore($desktopBoot)
   const ctxRef = useRef<OnboardingContext>({ requestGateway, onCompleted })
@@ -175,7 +182,7 @@ export function DesktopOnboardingOverlay({ enabled, onCompleted, requestGateway 
                 onClick={() => closeManualOnboarding()}
                 type="button"
               >
-                Close
+                {t('onboarding:close')}
               </button>
             </div>
           ) : null}
@@ -196,6 +203,7 @@ function ReasonNotice({ reason }: { reason: string }) {
 }
 
 function Preparing({ boot }: { boot: DesktopBootState }) {
+  const { t } = useTranslation()
   const progress = Math.max(2, Math.min(100, Math.round(boot.progress)))
   const hasError = Boolean(boot.error)
   const installing = boot.phase.startsWith('runtime.')
@@ -203,9 +211,7 @@ function Preparing({ boot }: { boot: DesktopBootState }) {
   return (
     <div className="grid gap-3" role="status">
       <p className="text-sm text-muted-foreground">
-        {installing
-          ? 'Hermes is finishing install. This usually takes under a minute on first run.'
-          : 'Starting Hermes…'}
+        {installing ? t('onboarding:preparing.installing') : t('onboarding:preparing.starting')}
       </p>
       <div className="h-2 overflow-hidden rounded-full bg-muted">
         <div
@@ -226,6 +232,8 @@ function Preparing({ boot }: { boot: DesktopBootState }) {
 }
 
 function Header() {
+  const { t } = useTranslation()
+
   return (
     <div className="border-b border-(--ui-stroke-tertiary) bg-(--ui-chat-bubble-background) px-5 py-4">
       <div className="flex items-start gap-3">
@@ -233,9 +241,9 @@ function Header() {
           <Sparkles className="size-5" />
         </div>
         <div>
-          <h2 className="text-[0.9375rem] font-semibold tracking-tight">Let's get you setup with Hermes Agent</h2>
+          <h2 className="text-[0.9375rem] font-semibold tracking-tight">{t('onboarding:header.title')}</h2>
           <p className="mt-1 max-w-xl text-[0.8125rem] leading-5 text-(--ui-text-tertiary)">
-            Connect a model provider to start chatting. Most options take one click.
+            {t('onboarding:header.description')}
           </p>
         </div>
       </div>
@@ -266,6 +274,7 @@ const persistShowAll = (value: boolean) => {
 }
 
 export function Picker({ ctx }: { ctx: OnboardingContext }) {
+  const { t } = useTranslation()
   const { mode, providers } = useStore($desktopOnboarding)
   const [showAll, setShowAll] = useState(readShowAll)
   const ordered = useMemo(() => (providers ? sortProviders(providers) : []), [providers])
@@ -276,7 +285,7 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   }
 
   if (providers === null) {
-    return <Status>Looking up providers...</Status>
+    return <Status>{t('onboarding:lookingUpProviders')}</Status>
   }
 
   const select = (p: OAuthProvider) => void startProviderOAuth(p, ctx)
@@ -304,7 +313,7 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
           onClick={() => setShowAll(persistShowAll(!showAll))}
           type="button"
         >
-          {showAll ? 'Collapse' : 'Other providers'}
+          {showAll ? t('onboarding:collapse') : t('onboarding:otherProviders')}
           <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
         </button>
       ) : null}
@@ -314,7 +323,7 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
           onClick={() => setOnboardingMode('apikey')}
           type="button"
         >
-          I have an API key
+          {t('onboarding:iHaveAnApiKey')}
         </button>
       </div>
     </div>
@@ -328,6 +337,7 @@ function FeaturedProviderRow({
   onSelect: (provider: OAuthProvider) => void
   provider: OAuthProvider
 }) {
+  const { t } = useTranslation()
   const loggedIn = provider.status?.logged_in
 
   return (
@@ -342,17 +352,17 @@ function FeaturedProviderRow({
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <img alt="" className="size-5 shrink-0 rounded" src={assetPath('apple-touch-icon.png')} />
-          <span className="text-base font-semibold">{providerTitle(provider)}</span>
+          <span className="text-base font-semibold">{providerTitle(provider, t)}</span>
           {loggedIn ? (
             <ConnectedTag />
           ) : (
             <span className="inline-flex items-center gap-1.5 bg-primary px-2 py-0.5 text-[0.64rem] font-semibold uppercase tracking-[0.16em] text-primary-foreground">
               <span aria-hidden="true" className="dither inline-block size-2 shrink-0" />
-              Recommended
+              {t('onboarding:recommended')}
             </span>
           )}
         </div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{FEATURED_PITCH}</p>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t('onboarding:featured.pitch')}</p>
       </div>
       <ChevronRight className="size-5 shrink-0 text-primary transition group-hover:translate-x-0.5" />
     </button>
@@ -360,15 +370,19 @@ function FeaturedProviderRow({
 }
 
 function ConnectedTag() {
+  const { t } = useTranslation()
+
   return (
     <span className="inline-flex items-center gap-1 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
       <Check className="size-3" />
-      Connected
+      {t('onboarding:connected')}
     </span>
   )
 }
 
 function KeyProviderRow({ onClick }: { onClick: () => void }) {
+  const { t } = useTranslation()
+
   return (
     <button
       className="group flex w-full items-center justify-between gap-3 rounded-2xl border border-border bg-background/60 p-3 text-left transition hover:border-primary/40 hover:bg-accent/40"
@@ -376,8 +390,8 @@ function KeyProviderRow({ onClick }: { onClick: () => void }) {
       type="button"
     >
       <div className="min-w-0">
-        <span className="text-sm font-semibold">OpenRouter</span>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">One key, hundreds of models — a solid default</p>
+        <span className="text-sm font-semibold">{t('onboarding:keyProvider.title')}</span>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t('onboarding:keyProvider.description')}</p>
       </div>
       <ChevronRight className="size-4 text-muted-foreground transition group-hover:text-foreground" />
     </button>
@@ -385,6 +399,7 @@ function KeyProviderRow({ onClick }: { onClick: () => void }) {
 }
 
 function ProviderRow({ onSelect, provider }: { onSelect: (provider: OAuthProvider) => void; provider: OAuthProvider }) {
+  const { t } = useTranslation()
   const loggedIn = provider.status?.logged_in
   const Trail = provider.flow === 'external' ? Terminal : ChevronRight
 
@@ -399,10 +414,10 @@ function ProviderRow({ onSelect, provider }: { onSelect: (provider: OAuthProvide
     >
       <div className="min-w-0">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-semibold">{providerTitle(provider)}</span>
+          <span className="text-sm font-semibold">{providerTitle(provider, t)}</span>
           {loggedIn ? <ConnectedTag /> : null}
         </div>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">{FLOW_SUBTITLES[provider.flow]}</p>
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">{t(FLOW_SUBTITLES[provider.flow])}</p>
       </div>
       <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
     </button>
@@ -410,6 +425,7 @@ function ProviderRow({ onSelect, provider }: { onSelect: (provider: OAuthProvide
 }
 
 function ApiKeyForm({ canGoBack, ctx }: { canGoBack: boolean; ctx: OnboardingContext }) {
+  const { t } = useTranslation()
   const [option, setOption] = useState<ApiKeyOption>(API_KEY_OPTIONS[0])
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
@@ -430,7 +446,7 @@ function ApiKeyForm({ canGoBack, ctx }: { canGoBack: boolean; ctx: OnboardingCon
     if (result.ok) {
       setValue('')
     } else {
-      setError(result.message ?? 'Could not save credential.')
+      setError(result.message ?? t('onboarding:apiKey.error'))
     }
 
     setSaving(false)
@@ -445,7 +461,7 @@ function ApiKeyForm({ canGoBack, ctx }: { canGoBack: boolean; ctx: OnboardingCon
           type="button"
         >
           <ChevronLeft className="size-3" />
-          Back to sign in
+          {t('onboarding:apiKey.backToSignIn')}
         </button>
       ) : null}
 
@@ -465,18 +481,24 @@ function ApiKeyForm({ canGoBack, ctx }: { canGoBack: boolean; ctx: OnboardingCon
             type="button"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">{o.name}</span>
+              <span className="text-sm font-medium">{t(`onboarding:providers.${o.id}.name`)}</span>
               {option.id === o.id ? <Check className="size-4 text-primary" /> : null}
             </div>
-            {o.short ? <p className="mt-1 text-xs text-muted-foreground">{o.short}</p> : null}
+            {o.short ? (
+              <p className="mt-1 text-xs text-muted-foreground">{t(`onboarding:providers.${o.id}.short`)}</p>
+            ) : null}
           </button>
         ))}
       </div>
 
       <div className="grid gap-2">
         <div className="flex items-center justify-between gap-3">
-          <p className="text-sm leading-6 text-muted-foreground">{option.description}</p>
-          {option.docsUrl ? <DocsLink href={option.docsUrl}>Get a key</DocsLink> : null}
+          <p className="text-sm leading-6 text-muted-foreground">
+            {t(`onboarding:providers.${option.id}.description`)}
+          </p>
+          {option.docsUrl ? (
+            <DocsLink href={option.docsUrl}>{t('onboarding:apiKey.getKey')}</DocsLink>
+          ) : null}
         </div>
         <Input
           autoComplete="off"
@@ -484,7 +506,7 @@ function ApiKeyForm({ canGoBack, ctx }: { canGoBack: boolean; ctx: OnboardingCon
           className="font-mono"
           onChange={e => setValue(e.target.value)}
           onKeyDown={e => e.key === 'Enter' && void submit()}
-          placeholder={option.placeholder || 'Paste API key'}
+          placeholder={option.placeholder || t('onboarding:apiKey.placeholder')}
           type={isLocal ? 'text' : 'password'}
           value={value}
         />
@@ -494,7 +516,7 @@ function ApiKeyForm({ canGoBack, ctx }: { canGoBack: boolean; ctx: OnboardingCon
       <div className="flex justify-end">
         <Button disabled={!canSave || saving} onClick={() => void submit()}>
           {saving ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
-          {saving ? 'Connecting' : 'Connect'}
+          {saving ? t('onboarding:apiKey.connecting') : t('onboarding:apiKey.connect')}
         </Button>
       </div>
     </div>
@@ -502,21 +524,22 @@ function ApiKeyForm({ canGoBack, ctx }: { canGoBack: boolean; ctx: OnboardingCon
 }
 
 function FlowPanel({ ctx, flow }: { ctx: OnboardingContext; flow: OnboardingFlow }) {
-  const title = 'provider' in flow && flow.provider ? providerTitle(flow.provider) : ''
+  const { t } = useTranslation()
+  const title = 'provider' in flow && flow.provider ? providerTitle(flow.provider, t) : ''
 
   if (flow.status === 'starting') {
-    return <Status>Starting sign-in for {title}...</Status>
+    return <Status>{t('onboarding:flow.starting', { title })}</Status>
   }
 
   if (flow.status === 'submitting') {
-    return <Status>Verifying your code with {title}...</Status>
+    return <Status>{t('onboarding:flow.submitting', { title })}</Status>
   }
 
   if (flow.status === 'success') {
     return (
       <div className="flex items-center gap-2 rounded-2xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm text-primary">
         <Check className="size-4" />
-        {title} connected. Picking a default model...
+        {t('onboarding:flow.success', { title })}
       </div>
     )
   }
@@ -529,11 +552,11 @@ function FlowPanel({ ctx, flow }: { ctx: OnboardingContext; flow: OnboardingFlow
     return (
       <div className="grid gap-3">
         <div className="rounded-2xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {flow.message || 'Sign-in failed. Try again.'}
+          {flow.message || t('onboarding:flow.errorFallback')}
         </div>
         <div className="flex justify-end">
           <Button onClick={cancelOnboardingFlow} variant="outline">
-            Pick a different provider
+            {t('onboarding:flow.pickDifferent')}
           </Button>
         </div>
       </div>
@@ -542,23 +565,23 @@ function FlowPanel({ ctx, flow }: { ctx: OnboardingContext; flow: OnboardingFlow
 
   if (flow.status === 'awaiting_user') {
     return (
-      <Step title={`Sign in with ${title}`}>
+      <Step title={t('onboarding:flow.codePromptTitle', { title })}>
         <ol className="list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
-          <li>We opened {title} in your browser.</li>
-          <li>Authorize Hermes there.</li>
-          <li>Copy the authorization code and paste it below.</li>
+          <li>{t('onboarding:flow.codeStep1', { title })}</li>
+          <li>{t('onboarding:flow.codeStep2')}</li>
+          <li>{t('onboarding:flow.codeStep3')}</li>
         </ol>
         <Input
           autoFocus
           onChange={e => setOnboardingCode(e.target.value)}
           onKeyDown={e => e.key === 'Enter' && void submitOnboardingCode(ctx)}
-          placeholder="Paste authorization code"
+          placeholder={t('onboarding:flow.codePlaceholder')}
           value={flow.code}
         />
-        <FlowFooter left={<DocsLink href={flow.start.auth_url}>Re-open authorization page</DocsLink>}>
+        <FlowFooter left={<DocsLink href={flow.start.auth_url}>{t('onboarding:flow.codeReopen')}</DocsLink>}>
           <CancelBtn />
           <Button disabled={!flow.code.trim()} onClick={() => void submitOnboardingCode(ctx)}>
-            Continue
+            {t('onboarding:flow.continue')}
           </Button>
         </FlowFooter>
       </Step>
@@ -567,19 +590,20 @@ function FlowPanel({ ctx, flow }: { ctx: OnboardingContext; flow: OnboardingFlow
 
   if (flow.status === 'external_pending') {
     return (
-      <Step title={`Sign in with ${title}`}>
-        <p className="text-sm text-muted-foreground">
-          {title} signs in through its own CLI. Run this command in a terminal, then come back and pick "I've signed
-          in":
-        </p>
+      <Step title={t('onboarding:flow.codePromptTitle', { title })}>
+        <p className="text-sm text-muted-foreground">{t('onboarding:flow.externalPrompt', { title })}</p>
         <CodeBlock copied={flow.copied} onCopy={() => void copyExternalCommand()} text={flow.provider.cli_command} />
         <FlowFooter
-          left={flow.provider.docs_url ? <DocsLink href={flow.provider.docs_url}>{title} docs</DocsLink> : null}
+          left={
+            flow.provider.docs_url ? (
+              <DocsLink href={flow.provider.docs_url}>{t('onboarding:flow.externalDocs', { title })}</DocsLink>
+            ) : null
+          }
         >
           <CancelBtn />
           <Button onClick={() => void recheckExternalSignin(ctx)}>
             <Check className="size-4" />
-            I've signed in
+            {t('onboarding:flow.externalSignedIn')}
           </Button>
         </FlowFooter>
       </Step>
@@ -591,13 +615,13 @@ function FlowPanel({ ctx, flow }: { ctx: OnboardingContext; flow: OnboardingFlow
   }
 
   return (
-    <Step title={`Sign in with ${title}`}>
-      <p className="text-sm text-muted-foreground">We opened {title} in your browser. Enter this code there:</p>
+    <Step title={t('onboarding:flow.codePromptTitle', { title })}>
+      <p className="text-sm text-muted-foreground">{t('onboarding:flow.devicePrompt', { title })}</p>
       <CodeBlock copied={flow.copied} large onCopy={() => void copyDeviceCode()} text={flow.start.user_code} />
-      <FlowFooter left={<DocsLink href={flow.start.verification_url}>Re-open verification page</DocsLink>}>
+      <FlowFooter left={<DocsLink href={flow.start.verification_url}>{t('onboarding:flow.deviceReopen')}</DocsLink>}>
         <span className="flex items-center gap-2 text-xs text-muted-foreground">
           <Loader2 className="size-3 animate-spin" />
-          Waiting for you to authorize...
+          {t('onboarding:flow.deviceWaiting')}
         </span>
         <CancelBtn size="sm" />
       </FlowFooter>
@@ -625,11 +649,13 @@ function CodeBlock({
   onCopy: () => void
   text: string
 }) {
+  const { t } = useTranslation()
+
   return (
     <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-secondary/30 px-4 py-3">
       <code className={cn('font-mono', large ? 'text-2xl tracking-[0.4em]' : 'text-sm')}>{text}</code>
       <Button onClick={onCopy} size="sm" variant="outline">
-        {copied ? <Check className="size-4" /> : 'Copy'}
+        {copied ? <Check className="size-4" /> : t('onboarding:flow.copy')}
       </Button>
     </div>
   )
@@ -645,9 +671,11 @@ function FlowFooter({ children, left }: { children: React.ReactNode; left?: Reac
 }
 
 function CancelBtn({ size = 'default' }: { size?: 'default' | 'sm' }) {
+  const { t } = useTranslation()
+
   return (
     <Button onClick={cancelOnboardingFlow} size={size} variant="ghost">
-      Cancel
+      {t('onboarding:flow.cancel')}
     </Button>
   )
 }
@@ -659,6 +687,7 @@ function ConfirmingModelPanel({
   ctx: OnboardingContext
   flow: Extract<OnboardingFlow, { status: 'confirming_model' }>
 }) {
+  const { t } = useTranslation()
   // Local state controls whether the model picker dialog is open.
   // We reuse the existing ModelPickerDialog component (the same picker
   // available from the chat shell) rather than building an inline
@@ -672,9 +701,11 @@ function ConfirmingModelPanel({
     queryKey: ['onboarding-model-options', flow.providerSlug],
     queryFn: () => getGlobalModelOptions()
   })
+
   const providerRow = options.data?.providers?.find(
     p => String(p.slug).toLowerCase() === flow.providerSlug.toLowerCase()
   )
+
   const price = providerRow?.pricing?.[flow.currentModel]
   const freeTier = providerRow?.free_tier
 
@@ -682,34 +713,41 @@ function ConfirmingModelPanel({
     <div className="grid gap-4">
       <div className="flex items-center gap-2 rounded-2xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm text-primary">
         <Check className="size-4 shrink-0" />
-        <span>{flow.label} connected.</span>
+        <span>{t('onboarding:modelConfirm.connected', { label: flow.label })}</span>
       </div>
 
       <div className="grid gap-3 rounded-2xl border border-border bg-background/60 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <p className="text-xs uppercase tracking-wide text-muted-foreground">Default model</p>
+              <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                {t('onboarding:modelConfirm.title')}
+              </p>
               {freeTier === true && (
                 <span className="rounded-sm bg-emerald-500/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
-                  Free tier
+                  {t('onboarding:modelConfirm.freeTier')}
                 </span>
               )}
               {freeTier === false && (
                 <span className="rounded-sm bg-primary/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-primary">
-                  Pro
+                  {t('onboarding:modelConfirm.pro')}
                 </span>
               )}
             </div>
             <p className="mt-1 truncate font-mono text-sm">{flow.currentModel}</p>
             {price && (price.input || price.output) && (
               <p className="mt-1 font-mono text-xs text-muted-foreground">
-                {price.free ? 'Free' : `${price.input || '?'} in / ${price.output || '?'} out per Mtok`}
+                {price.free
+                  ? t('onboarding:modelConfirm.priceFree')
+                  : t('onboarding:modelConfirm.price', {
+                      input: price.input || '?',
+                      output: price.output || '?'
+                    })}
               </p>
             )}
           </div>
           <Button disabled={flow.saving} onClick={() => setPickerOpen(true)} size="sm" variant="outline">
-            Change
+            {t('onboarding:modelConfirm.change')}
           </Button>
         </div>
       </div>
@@ -717,7 +755,7 @@ function ConfirmingModelPanel({
       <div className="flex justify-end">
         <Button disabled={flow.saving} onClick={() => confirmOnboardingModel(ctx)}>
           {flow.saving ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
-          Start chatting
+          {t('onboarding:modelConfirm.startChatting')}
         </Button>
       </div>
 

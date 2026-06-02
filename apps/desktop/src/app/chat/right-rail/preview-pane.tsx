@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import type { SetTitlebarToolGroup, TitlebarTool } from '@/app/shell/titlebar-controls'
 import { Bug } from '@/lib/icons'
@@ -45,18 +46,18 @@ interface PreviewLoadErrorState {
 const FILE_RELOAD_DEBOUNCE_MS = 200
 const SERVER_RESTART_TIMEOUT_MS = 45_000
 
-function loadErrorTitle(error: PreviewLoadErrorState): string {
+function loadErrorTitle(error: PreviewLoadErrorState, t: (key: string) => string): string {
   const description = error.description.toLowerCase()
 
   if (description.includes('module script') || description.includes('mime type')) {
-    return 'Preview app failed to boot'
+    return t('rightRail:error.title.bootFailed')
   }
 
   if (description.includes('connection') || description.includes('refused') || description.includes('not found')) {
-    return 'Server not found'
+    return t('rightRail:error.title.serverNotFound')
   }
 
-  return 'Preview failed to load'
+  return t('rightRail:error.title.failed')
 }
 
 function isModuleMimeError(message: string): boolean {
@@ -78,6 +79,8 @@ function PreviewLoadError({
   onRetry: () => void
   restarting?: boolean
 }) {
+  const { t } = useTranslation()
+
   return (
     <PreviewEmptyState
       body={
@@ -97,17 +100,17 @@ function PreviewLoadError({
         </>
       }
       consoleHeight={consoleHeight}
-      primaryAction={{ label: 'Try again', onClick: onRetry }}
+      primaryAction={{ label: t('rightRail:error.tryAgain'), onClick: onRetry }}
       secondaryAction={
         onRestartServer
           ? {
               disabled: restarting,
-              label: restarting ? 'Hermes is restarting...' : 'Ask Hermes to restart the server',
+              label: restarting ? t('rightRail:error.restarting') : t('rightRail:error.askRestart'),
               onClick: onRestartServer
             }
           : undefined
       }
-      title={loadErrorTitle(error)}
+      title={loadErrorTitle(error, t)}
     />
   )
 }
@@ -121,6 +124,7 @@ export function PreviewPane({
   setTitlebarToolGroup,
   target
 }: PreviewPaneProps) {
+  const { t } = useTranslation()
   const [consoleState] = useState(() => createPreviewConsoleState())
   const consoleBodyRef = useRef<HTMLDivElement | null>(null)
   const consoleShouldStickRef = useRef(true)
@@ -238,13 +242,13 @@ export function PreviewPane({
 
       appendConsoleEntry({
         level: 1,
-        message: `Hermes is looking for a preview server to restart (${taskId})`
+        message: t('rightRail:restart.consoleStarted', { taskId })
       })
 
       notify({
         kind: 'info',
-        title: 'Restarting preview server',
-        message: 'Hermes is working in the background. Watch the preview console for progress.',
+        title: t('rightRail:restart.notifyTitle'),
+        message: t('rightRail:restart.notifyBody'),
         durationMs: 4000
       })
     } catch (error) {
@@ -252,9 +256,9 @@ export function PreviewPane({
         level: 2,
         message: `Could not start server restart: ${error instanceof Error ? error.message : String(error)}`
       })
-      notifyError(error, 'Server restart failed')
+      notifyError(error, t('rightRail:restart.failed'))
     }
-  }, [appendConsoleEntry, consoleState, currentUrl, onRestartServer])
+  }, [appendConsoleEntry, consoleState, currentUrl, onRestartServer, t])
 
   const toggleDevTools = useCallback(() => {
     const webview = webviewRef.current
@@ -286,14 +290,14 @@ export function PreviewPane({
               active: consoleOpen,
               icon: <PreviewConsoleTitlebarIcon consoleState={consoleState} />,
               id: `${TITLEBAR_GROUP_ID}-console`,
-              label: consoleOpen ? 'Hide preview console' : 'Show preview console',
+              label: consoleOpen ? t('rightRail:console.title.hide') : t('rightRail:console.title.show'),
               onSelect: () => consoleState.setOpen(open => !open)
             },
             {
               active: devtoolsOpen,
               icon: <Bug />,
               id: `${TITLEBAR_GROUP_ID}-devtools`,
-              label: devtoolsOpen ? 'Hide preview DevTools' : 'Open preview DevTools',
+              label: devtoolsOpen ? t('rightRail:devtools.title.hide') : t('rightRail:devtools.title.open'),
               onSelect: toggleDevTools
             }
           ]
@@ -303,7 +307,7 @@ export function PreviewPane({
     setTitlebarToolGroup(TITLEBAR_GROUP_ID, tools)
 
     return () => setTitlebarToolGroup(TITLEBAR_GROUP_ID, [])
-  }, [consoleOpen, consoleState, devtoolsOpen, isWebPreview, setTitlebarToolGroup, toggleDevTools])
+  }, [consoleOpen, consoleState, devtoolsOpen, isWebPreview, setTitlebarToolGroup, toggleDevTools, t])
 
   useEffect(() => {
     if (!consoleOpen) {
@@ -342,29 +346,29 @@ export function PreviewPane({
         previewServerRestart.status === 'running'
           ? previewServerRestart.message
           : previewServerRestart.status === 'complete'
-            ? `Hermes finished restarting the preview server${
-                previewServerRestart.message ? `: ${previewServerRestart.message}` : ''
-              }`
-            : `Server restart failed: ${previewServerRestart.message || 'unknown error'}`
+            ? t('rightRail:restart.completedConsole', {
+                message: previewServerRestart.message ? `: ${previewServerRestart.message}` : ''
+              })
+            : t('rightRail:restart.errorConsole', { message: previewServerRestart.message || 'unknown error' })
     })
 
     if (previewServerRestart.status === 'complete') {
       reloadPreview()
       notify({
         kind: 'success',
-        title: 'Preview server restarted',
-        message: previewServerRestart.message?.slice(0, 160) || 'Reloading the preview now.',
+        title: t('rightRail:restart.completedTitle'),
+        message: previewServerRestart.message?.slice(0, 160) || t('rightRail:restart.completedFallback'),
         durationMs: 3500
       })
     } else if (previewServerRestart.status === 'error') {
       notify({
         kind: 'warning',
-        title: 'Preview restart failed',
-        message: previewServerRestart.message?.slice(0, 200) || 'Hermes could not restart the server.',
+        title: t('rightRail:restart.errorTitle'),
+        message: previewServerRestart.message?.slice(0, 200) || t('rightRail:restart.errorFallback'),
         durationMs: 6000
       })
     }
-  }, [appendConsoleEntry, currentUrl, previewServerRestart, reloadPreview, target.url])
+  }, [appendConsoleEntry, currentUrl, previewServerRestart, reloadPreview, target.url, t])
 
   useEffect(() => {
     if (!restartingServer || !previewServerRestart) {
@@ -374,14 +378,11 @@ export function PreviewPane({
     const taskId = previewServerRestart.taskId
 
     const timer = window.setTimeout(() => {
-      failPreviewServerRestart(
-        taskId,
-        'Hermes is still working, but no restart result has arrived yet. The server command may be running in the foreground.'
-      )
+      failPreviewServerRestart(taskId, t('rightRail:restart.timeoutMessage'))
     }, SERVER_RESTART_TIMEOUT_MS)
 
     return () => window.clearTimeout(timer)
-  }, [previewServerRestart, restartingServer])
+  }, [previewServerRestart, restartingServer, t])
 
   useEffect(() => {
     if (reloadRequest === lastReloadRequestRef.current) {
@@ -396,10 +397,10 @@ export function PreviewPane({
 
     appendConsoleEntry({
       level: 1,
-      message: 'Workspace changed, reloading preview'
+      message: t('rightRail:console.workspaceChanged')
     })
     reloadPreview()
-  }, [appendConsoleEntry, reloadPreview, reloadRequest, target.kind])
+  }, [appendConsoleEntry, reloadPreview, reloadRequest, target.kind, t])
 
   useEffect(() => {
     if (
@@ -429,10 +430,10 @@ export function PreviewPane({
 
       appendConsoleEntry({
         level: 1,
-        message:
-          changedCount === 1
-            ? `File changed, reloading preview: ${compactUrl(changedUrl)}`
-            : `${changedCount} file changes, reloading preview: ${compactUrl(changedUrl)}`
+        message: t('rightRail:console.fileChanged', {
+          count: changedCount,
+          url: compactUrl(changedUrl)
+        })
       })
 
       reloadPreview()
@@ -486,7 +487,7 @@ export function PreviewPane({
         void window.hermesDesktop?.stopPreviewFileWatch?.(watchId)
       }
     }
-  }, [appendConsoleEntry, reloadPreview, target.kind, target.url])
+  }, [appendConsoleEntry, reloadPreview, target.kind, target.url, t])
 
   useEffect(() => {
     const host = hostRef.current
@@ -534,8 +535,7 @@ export function PreviewPane({
 
       if ((detail.level ?? 0) >= 3 && isModuleMimeError(message)) {
         setLoadError({
-          description:
-            'Module scripts are being served with the wrong MIME type. This usually means a static file server is serving a Vite/React app instead of the project dev server.',
+          description: t('rightRail:error.mimeDescription'),
           url: webview.getURL?.() || target.url
         })
         setLoading(false)
@@ -572,7 +572,7 @@ export function PreviewPane({
       })
       setLoadError({
         code: errorCode,
-        description: detail.errorDescription || 'The preview page could not be reached.',
+        description: detail.errorDescription || t('rightRail:error.unreachableDescription'),
         url: detail.validatedURL || webview.getURL?.() || target.url
       })
       setLoading(false)
@@ -599,7 +599,7 @@ export function PreviewPane({
       webview.removeEventListener('did-stop-loading', onStop)
       webview.remove()
     }
-  }, [appendConsoleEntry, consoleState, isWebPreview, target.url])
+  }, [appendConsoleEntry, consoleState, isWebPreview, target.url, t])
 
   return (
     <aside className="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-transparent text-muted-foreground">
@@ -612,9 +612,9 @@ export function PreviewPane({
                 href={currentUrl}
                 rel="noreferrer"
                 target="_blank"
-                title={`Open ${currentUrl}`}
+                title={t('rightRail:openUrl', { url: currentUrl })}
               >
-                {previewLabel || 'Preview'}
+                {previewLabel || t('rightRail:fallbackLabel')}
               </a>
             </div>
           </div>

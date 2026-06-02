@@ -1,4 +1,5 @@
 import type * as React from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -29,7 +30,7 @@ const AGE_TICKS: ReadonlyArray<[number, string]> = [
   [60_000, 'm']
 ]
 
-function formatAge(seconds: number): string {
+function formatAge(seconds: number, nowLabel: string): string {
   const delta = Math.max(0, Date.now() - seconds * 1000)
 
   for (const [ms, suffix] of AGE_TICKS) {
@@ -38,7 +39,7 @@ function formatAge(seconds: number): string {
     }
   }
 
-  return 'now'
+  return nowLabel
 }
 
 export function SidebarSessionRow({
@@ -58,9 +59,10 @@ export function SidebarSessionRow({
   ref,
   ...rest
 }: SidebarSessionRowProps) {
+  const { t } = useTranslation()
   const title = sessionTitle(session)
-  const age = formatAge(session.last_active || session.started_at)
-  const handleLabel = `Reorder ${title}`
+  const age = formatAge(session.last_active || session.started_at, t('sidebar:row.ageNow'))
+  const handleLabel = t('sidebar:row.reorderAria', { title })
 
   return (
     <SessionContextMenu
@@ -154,10 +156,10 @@ export function SidebarSessionRow({
             title={title}
           >
             <Button
-              aria-label={`Actions for ${title}`}
+              aria-label={t('sidebar:row.actionsAria', { title })}
               className="size-5 rounded-md bg-transparent text-transparent transition-colors duration-100 hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:bg-(--ui-control-active-background) focus-visible:text-foreground focus-visible:ring-0 data-[state=open]:bg-(--ui-control-active-background) data-[state=open]:text-foreground group-hover:text-(--ui-text-tertiary) [&_svg]:size-3.5!"
               size="icon"
-              title="Session actions"
+              title={t('sidebar:row.actionsTitle')}
               variant="ghost"
             >
               <Codicon name="ellipsis" size="0.875rem" />
@@ -170,9 +172,11 @@ export function SidebarSessionRow({
 }
 
 function SidebarRowDot({ isWorking, className }: { isWorking: boolean; className?: string }) {
+  const { t } = useTranslation()
+
   return (
     <span
-      aria-label={isWorking ? 'Session running' : undefined}
+      aria-label={isWorking ? t('sidebar:row.runningAria') : undefined}
       className={cn(
         'rounded-full',
         isWorking
