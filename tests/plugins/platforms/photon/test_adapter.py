@@ -184,61 +184,48 @@ def test_send_builds_sdk_payload_and_maps_success(
     ]
 
 
-def test_send_maps_retryable_sdk_failure(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    adapter = _make_adapter(monkeypatch, tmp_path)
-
-    async def fake_request(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        raise photon_adapter.RetryableAdapterError(
-            "SDK_SESSION_UNAVAILABLE",
+@pytest.mark.parametrize(
+    ("sdk_error", "expected_retryable", "expected_error"),
+    [
+        (
+            photon_adapter.RetryableAdapterError(
+                "SDK_SESSION_UNAVAILABLE",
+                "session unavailable",
+            ),
+            True,
             "session unavailable",
-        )
-
-    monkeypatch.setattr(adapter, "_sdk_request", fake_request)
-
-    result = asyncio.run(adapter.send("any;-;+15105550123", "hi"))
-
-    assert result.success is False
-    assert result.retryable is True
-    assert result.error == "session unavailable"
-
-
-def test_send_maps_unavailable_adapter_as_retryable(
+        ),
+        (
+            photon_adapter.AdapterUnavailableError(),
+            True,
+            "Photon Spectrum adapter is not running",
+        ),
+        (
+            photon_adapter.PermanentAdapterError("BAD_PAYLOAD", "bad payload"),
+            False,
+            "bad payload",
+        ),
+    ],
+)
+def test_send_maps_adapter_errors(
     tmp_path: Path,
     monkeypatch: Any,
+    sdk_error: photon_adapter.PhotonAdapterError,
+    expected_retryable: bool,
+    expected_error: str,
 ) -> None:
     adapter = _make_adapter(monkeypatch, tmp_path)
 
     async def fake_request(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        raise photon_adapter.AdapterUnavailableError()
+        raise sdk_error
 
     monkeypatch.setattr(adapter, "_sdk_request", fake_request)
 
     result = asyncio.run(adapter.send("any;-;+15105550123", "hi"))
 
     assert result.success is False
-    assert result.retryable is True
-    assert result.error == "Photon Spectrum adapter is not running"
-
-
-def test_send_maps_permanent_sdk_failure_without_retry(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    adapter = _make_adapter(monkeypatch, tmp_path)
-
-    async def fake_request(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
-        raise photon_adapter.PermanentAdapterError("BAD_PAYLOAD", "bad payload")
-
-    monkeypatch.setattr(adapter, "_sdk_request", fake_request)
-
-    result = asyncio.run(adapter.send("any;-;+15105550123", "hi"))
-
-    assert result.success is False
-    assert result.retryable is False
-    assert result.error == "bad payload"
+    assert result.retryable is expected_retryable
+    assert result.error == expected_error
 
 
 def test_send_rejects_bad_payload_without_retry(
@@ -509,50 +496,53 @@ def test_runtime_state_is_current_home_adapter_status(
     assert state["health"]["sdk"]["connected"] is True
 
 
-def test_standalone_send_rejects_missing_credentials(
+@pytest.mark.parametrize(
+    ("cfg_extra", "chat_id", "message", "use_media", "expected_error"),
+    [
+        ({}, "any;-;+15105550123", "hi", False, "PHOTON_PROJECT_ID"),
+        (
+            {"project_id": "p", "project_secret": "s"},
+            "",
+            "hi",
+            False,
+            "chat_id is required",
+        ),
+        (
+            {"project_id": "p", "project_secret": "s"},
+            "any;-;+15105550123",
+            "hi",
+            True,
+            "media attachments",
+        ),
+    ],
+)
+def test_standalone_send_rejects_invalid_inputs(
     tmp_path: Path,
     monkeypatch: Any,
+    cfg_extra: dict[str, str],
+    chat_id: str,
+    message: str,
+    use_media: bool,
+    expected_error: str,
 ) -> None:
     monkeypatch.delenv("PHOTON_PROJECT_ID", raising=False)
     monkeypatch.delenv("PHOTON_PROJECT_SECRET", raising=False)
     monkeypatch.setattr(photon_adapter, "load_project_credentials", lambda: (None, None))
 
+    kwargs: dict[str, Any] = {}
+    if use_media:
+        kwargs["media_files"] = [(str(tmp_path / "image.png"), False)]
+
     result = asyncio.run(
         photon_adapter._standalone_send(
-            PlatformConfig(enabled=True, extra={}),
-            "any;-;+15105550123",
-            "hi",
+            PlatformConfig(enabled=True, extra=cfg_extra),
+            chat_id,
+            message,
+            **kwargs,
         )
     )
 
-    assert "PHOTON_PROJECT_ID" in result["error"]
-
-
-def test_standalone_send_rejects_missing_chat_id() -> None:
-    result = asyncio.run(
-        photon_adapter._standalone_send(
-            PlatformConfig(enabled=True, extra={"project_id": "p", "project_secret": "s"}),
-            "",
-            "hi",
-        )
-    )
-
-    assert "chat_id is required" in result["error"]
-
-
-def test_standalone_send_rejects_media(
-    tmp_path: Path,
-) -> None:
-    result = asyncio.run(
-        photon_adapter._standalone_send(
-            PlatformConfig(enabled=True, extra={"project_id": "p", "project_secret": "s"}),
-            "any;-;+15105550123",
-            "hi",
-            media_files=[(str(tmp_path / "image.png"), False)],
-        )
-    )
-
-    assert "media attachments" in result["error"]
+    assert expected_error in result["error"]
 
 
 def test_standalone_send_rejects_missing_sidecar_deps(

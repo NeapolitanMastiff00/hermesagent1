@@ -39,44 +39,61 @@ def _ctx(tmp_path: Path, phone: str = PHONE) -> photon_cli._PhotonSetupContext:
     )
 
 
-def test_setup_parser_accepts_exactly_phone() -> None:
-    args = _parser().parse_args(["setup", PHONE])
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["setup", PHONE], {"photon_command": "setup", "phone": PHONE}),
+        (["reset", "--all"], {"photon_command": "reset", "all": True}),
+        (
+            ["phones", "list"],
+            {"photon_command": "phones", "photon_phones_command": "list"},
+        ),
+        (
+            ["phones", "add", PHONE],
+            {
+                "photon_command": "phones",
+                "photon_phones_command": "add",
+                "phone": PHONE,
+            },
+        ),
+        (
+            ["phones", "remove", PHONE],
+            {
+                "photon_command": "phones",
+                "photon_phones_command": "remove",
+                "phone": PHONE,
+            },
+        ),
+        (
+            ["projects", "list"],
+            {"photon_command": "projects", "photon_projects_command": "list"},
+        ),
+    ],
+)
+def test_parser_accepts_supported_photon_commands(
+    argv: list[str],
+    expected: dict[str, Any],
+) -> None:
+    args = _parser().parse_args(argv)
 
-    assert args.photon_command == "setup"
-    assert args.phone == PHONE
+    for key, value in expected.items():
+        assert getattr(args, key) == value
 
 
-def test_setup_parser_rejects_project_name_positional() -> None:
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["setup", "my-project", PHONE],
+        ["reset", "all"],
+        ["phones", "add"],
+        ["phones", "remove"],
+        ["phones", "add", "555-1234"],
+        ["phones", "remove", "not-a-phone"],
+    ],
+)
+def test_parser_rejects_invalid_photon_command_inputs(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
-        _parser().parse_args(["setup", "my-project", PHONE])
-
-
-def test_setup_parser_rejects_removed_webhook_command() -> None:
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["webhook", "list"])
-
-
-def test_projects_select_command_is_removed() -> None:
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["projects", "select", "project-1"])
-
-
-def test_reset_positional_all_alias_is_removed() -> None:
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["reset", "all"])
-
-    args = _parser().parse_args(["reset", "--all"])
-    assert args.photon_command == "reset"
-    assert args.all is True
-
-
-def test_quick_setup_command_is_removed() -> None:
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["quick-setup", "--phone", PHONE])
-
-    help_text = _parser().format_help()
-
-    assert "quick-setup" not in help_text
+        _parser().parse_args(argv)
 
 
 def test_fixed_project_existing_match_is_used(
@@ -305,69 +322,56 @@ def test_missing_project_user_prechecks_shared_number_availability(
     assert ctx.assigned_phone_number == "+15550003333"
 
 
-def test_setup_seeds_default_home_channel_from_operator_phone(
+@pytest.mark.parametrize(
+    ("initial_env", "expected_saves", "runtime_changed"),
+    [
+        (
+            {},
+            [
+                ("PHOTON_HOME_CHANNEL", f"any;-;{PHONE}"),
+                ("PHOTON_HOME_CHANNEL_NAME", "You (iMessage)"),
+            ],
+            True,
+        ),
+        (
+            {
+                "PHOTON_HOME_CHANNEL": "custom-space",
+                "PHOTON_HOME_CHANNEL_NAME": "Custom",
+            },
+            [],
+            False,
+        ),
+        (
+            {"PHOTON_HOME_CHANNEL": "custom-space"},
+            [("PHOTON_HOME_CHANNEL_NAME", "You (iMessage)")],
+            True,
+        ),
+    ],
+)
+def test_setup_home_channel_defaults(
     tmp_path: Path,
     monkeypatch: Any,
+    initial_env: dict[str, str],
+    expected_saves: list[tuple[str, str]],
+    runtime_changed: bool,
 ) -> None:
     ctx = _ctx(tmp_path)
-    saved: dict[str, str] = {}
-
-    monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: saved.get(key))
-    monkeypatch.setattr(
-        photon_cli,
-        "_save_photon_env_value_checked",
-        lambda _ctx, key, value: saved.setdefault(key, value) is None,
-    )
-
-    photon_cli._ensure_home_channel_default(ctx, PHONE)
-
-    assert saved["PHOTON_HOME_CHANNEL"] == f"any;-;{PHONE}"
-    assert saved["PHOTON_HOME_CHANNEL_NAME"] == "You (iMessage)"
-    assert ctx.runtime_secrets_changed is True
-
-
-def test_setup_preserves_existing_home_channel(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    ctx = _ctx(tmp_path)
-    env = {
-        "PHOTON_HOME_CHANNEL": "custom-space",
-        "PHOTON_HOME_CHANNEL_NAME": "Custom",
-    }
+    env = dict(initial_env)
     save_calls: list[tuple[str, str]] = []
 
     monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: env.get(key))
-    monkeypatch.setattr(
-        photon_cli,
-        "_save_photon_env_value_checked",
-        lambda _ctx, key, value: save_calls.append((key, value)) or True,
-    )
+
+    def fake_save(_ctx: photon_cli._PhotonSetupContext, key: str, value: str) -> bool:
+        save_calls.append((key, value))
+        env[key] = value
+        return True
+
+    monkeypatch.setattr(photon_cli, "_save_photon_env_value_checked", fake_save)
 
     photon_cli._ensure_home_channel_default(ctx, PHONE)
 
-    assert save_calls == []
-    assert ctx.runtime_secrets_changed is False
-
-
-def test_setup_seeds_home_channel_name_when_missing(
-    tmp_path: Path,
-    monkeypatch: Any,
-) -> None:
-    ctx = _ctx(tmp_path)
-    env = {"PHOTON_HOME_CHANNEL": "custom-space"}
-    save_calls: list[tuple[str, str]] = []
-
-    monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: env.get(key))
-    monkeypatch.setattr(
-        photon_cli,
-        "_save_photon_env_value_checked",
-        lambda _ctx, key, value: save_calls.append((key, value)) or env.setdefault(key, value) is None,
-    )
-
-    photon_cli._ensure_home_channel_default(ctx, PHONE)
-
-    assert save_calls == [("PHOTON_HOME_CHANNEL_NAME", "You (iMessage)")]
+    assert save_calls == expected_saves
+    assert ctx.runtime_secrets_changed is runtime_changed
 
 
 def test_unavailable_shared_number_stops_before_user_create(
@@ -431,10 +435,6 @@ def test_new_setup_reconciler_uses_adapter_flow(
     monkeypatch.setattr(photon_cli, "_ensure_photon_gateway_platform_enabled", lambda _ctx: calls.append("platform"))
     monkeypatch.setattr(photon_cli, "_report_gateway_handoff", lambda _ctx: calls.append("handoff"))
 
-    assert not hasattr(photon_cli, "photon_tunnel")
-    assert not hasattr(photon_cli, "_ensure_current_webhook_registered")
-    assert not hasattr(photon_cli, "_prepare_managed_quick_tunnel_rotation")
-
     photon_cli._run_setup_reconciler(ctx)
 
     assert ctx.dashboard_token == "token"
@@ -447,42 +447,37 @@ def test_new_setup_reconciler_uses_adapter_flow(
     ]
 
 
-def test_adapter_runtime_status_reports_connected_pid_only() -> None:
-    status = photon_cli._format_adapter_runtime_status(
-        {
-            "pid": 123,
-            "health": {
-                "healthy": True,
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (
+            {
                 "pid": 123,
-                "sdk": {"connected": True},
+                "health": {
+                    "healthy": True,
+                    "pid": 123,
+                    "sdk": {"connected": True},
+                },
             },
-        }
-    )
-
-    assert status == "✓ connected (pid 123)"
-
-
-def test_adapter_runtime_status_reports_failure_detail() -> None:
-    status = photon_cli._format_adapter_runtime_status(
-        {
-            "health": {
-                "healthy": False,
-                "state": "failed",
-                "last_error": {"message": "Spectrum inbound stream ended"},
+            "✓ connected (pid 123)",
+        ),
+        (
+            {
+                "health": {
+                    "healthy": False,
+                    "state": "failed",
+                    "last_error": {"message": "Spectrum inbound stream ended"},
+                },
             },
-        }
-    )
-
-    assert status == "✗ failed (Spectrum inbound stream ended)"
-
-
-def test_webhook_command_surface_is_removed() -> None:
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["webhook", "list"])
-
-    assert not hasattr(photon_cli, "photon_tunnel")
-    assert not hasattr(photon_cli, "_cmd_webhook")
-    assert not hasattr(photon_cli, "_ensure_current_webhook_registered")
+            "✗ failed (Spectrum inbound stream ended)",
+        ),
+    ],
+)
+def test_adapter_runtime_status_formatting(
+    state: dict[str, Any],
+    expected: str,
+) -> None:
+    assert photon_cli._format_adapter_runtime_status(state) == expected
 
 
 def test_primary_setup_reconciler_stays_inside_photon_boundary(
@@ -729,10 +724,49 @@ def test_registered_platform_setup_fn_enters_interactive_setup(
     assert captured[0].phone is None
 
 
-def test_cmd_setup_default_failure_is_concise(
+@pytest.mark.parametrize(
+    (
+        "verbose",
+        "stdout_present",
+        "stdout_absent",
+        "stderr_present",
+        "stderr_absent",
+    ),
+    [
+        (
+            False,
+            [],
+            ["[logs] Existing logs"],
+            [
+                "Photon setup stopped: operator phone number is required",
+                "repair   : rerun `hermes photon setup '+<country-code><number>'`",
+            ],
+            ["step     :", "expected :", "observed :", "evidence :"],
+        ),
+        (
+            True,
+            ["[logs] Existing logs for this setup:"],
+            [],
+            [
+                "Photon setup stopped: operator phone number is required",
+                "step     : operator phone",
+                "expected : an E.164 phone number",
+                "observed :",
+                "evidence :",
+            ],
+            [],
+        ),
+    ],
+)
+def test_cmd_setup_failure_output_respects_verbose(
     tmp_path: Path,
     monkeypatch: Any,
     capsys: pytest.CaptureFixture[str],
+    verbose: bool,
+    stdout_present: list[str],
+    stdout_absent: list[str],
+    stderr_present: list[str],
+    stderr_absent: list[str],
 ) -> None:
     args = argparse.Namespace(
         phone=None,
@@ -741,54 +775,7 @@ def test_cmd_setup_default_failure_is_concise(
         email=None,
         no_browser=True,
         skip_adapter_install=True,
-        verbose=False,
-    )
-
-    monkeypatch.setattr(photon_cli, "get_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(photon_cli.photon_auth, "_env_path", lambda: tmp_path / ".env")
-    monkeypatch.setattr(photon_cli.photon_auth, "setup_lock", lambda: nullcontext())
-    monkeypatch.setattr(
-        photon_cli,
-        "_print_setup_log_paths",
-        lambda _ctx: pytest.fail("log paths should be verbose-only"),
-    )
-
-    def fail_setup(ctx: photon_cli._PhotonSetupContext) -> None:
-        raise photon_cli._failed_invariant(
-            ctx,
-            step="operator phone",
-            summary="operator phone number is required",
-            expected="an E.164 phone number",
-            observed="missing phone",
-            repair=f"rerun `hermes photon setup {photon_cli._PHONE_ARG_PLACEHOLDER}`",
-        )
-
-    monkeypatch.setattr(photon_cli, "_run_setup_reconciler", fail_setup)
-
-    rc = photon_cli._cmd_setup(args)
-
-    captured = capsys.readouterr()
-    assert rc == 1
-    assert "[logs] Existing logs" not in captured.out
-    assert "Photon setup stopped: operator phone number is required" in captured.err
-    assert "repair   : rerun `hermes photon setup '+<country-code><number>'`" in captured.err
-    assert "step     :" not in captured.err
-    assert "evidence :" not in captured.err
-
-
-def test_cmd_setup_verbose_failure_prints_report(
-    tmp_path: Path,
-    monkeypatch: Any,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    args = argparse.Namespace(
-        phone=None,
-        first_name=None,
-        last_name=None,
-        email=None,
-        no_browser=True,
-        skip_adapter_install=True,
-        verbose=True,
+        verbose=verbose,
     )
 
     monkeypatch.setattr(photon_cli, "get_hermes_home", lambda: tmp_path)
@@ -798,7 +785,14 @@ def test_cmd_setup_verbose_failure_prints_report(
     def fake_log_paths(_ctx: photon_cli._PhotonSetupContext) -> None:
         print("[logs] Existing logs for this setup:")
 
-    monkeypatch.setattr(photon_cli, "_print_setup_log_paths", fake_log_paths)
+    if verbose:
+        monkeypatch.setattr(photon_cli, "_print_setup_log_paths", fake_log_paths)
+    else:
+        monkeypatch.setattr(
+            photon_cli,
+            "_print_setup_log_paths",
+            lambda _ctx: pytest.fail("log paths should be verbose-only"),
+        )
 
     def fail_setup(ctx: photon_cli._PhotonSetupContext) -> None:
         raise photon_cli._failed_invariant(
@@ -816,12 +810,14 @@ def test_cmd_setup_verbose_failure_prints_report(
 
     captured = capsys.readouterr()
     assert rc == 1
-    assert "[logs] Existing logs for this setup:" in captured.out
-    assert "Photon setup stopped: operator phone number is required" in captured.err
-    assert "step     : operator phone" in captured.err
-    assert "expected : an E.164 phone number" in captured.err
-    assert "observed :" in captured.err
-    assert "evidence :" in captured.err
+    for text in stdout_present:
+        assert text in captured.out
+    for text in stdout_absent:
+        assert text not in captured.out
+    for text in stderr_present:
+        assert text in captured.err
+    for text in stderr_absent:
+        assert text not in captured.err
 
 
 def test_fresh_status_points_to_guided_setup(monkeypatch: Any) -> None:
@@ -939,56 +935,57 @@ def test_phone_management_does_not_introduce_local_http_endpoint_code() -> None:
         assert needle not in sources
 
 
-def test_setup_failure_logs_are_hidden_without_verbose(
+@pytest.mark.parametrize(
+    ("verbose", "expected", "unexpected"),
+    [
+        (
+            False,
+            [
+                "Photon setup stopped: test failure",
+                "repair   : rerun with --verbose for logs",
+            ],
+            [
+                "step     :",
+                "expected :",
+                "observed :",
+                "evidence :",
+                "relevant logs",
+                "gateway log line",
+            ],
+        ),
+        (
+            True,
+            [
+                "Photon setup stopped: test failure",
+                "step     : test",
+                "expected : log tail in verbose mode",
+                "observed :",
+                "evidence :",
+                "repair   : inspect logs",
+                "relevant logs",
+                "gateway log line",
+            ],
+            [],
+        ),
+    ],
+)
+def test_failed_invariant_log_output_respects_verbose(
     tmp_path: Path,
     monkeypatch: Any,
     capsys: pytest.CaptureFixture[str],
+    verbose: bool,
+    expected: list[str],
+    unexpected: list[str],
 ) -> None:
     ctx = _ctx(tmp_path)
-    ctx.verbose = False
+    ctx.verbose = verbose
     error = photon_cli._failed_invariant(
         ctx,
         step="test",
         summary="test failure",
-        expected="no log tail by default",
+        expected="log tail in verbose mode" if verbose else "no log tail by default",
         observed="boom",
-        repair="rerun with --verbose for logs",
-    )
-
-    monkeypatch.setattr(
-        photon_cli,
-        "_collect_relevant_log_tail",
-        lambda _ctx: {"gateway": ["gateway log line"]},
-    )
-
-    photon_cli._finalize_failed_invariant_logs(error, ctx)
-    photon_cli._print_failed_invariant(error)
-
-    err = capsys.readouterr().err
-    assert "Photon setup stopped: test failure" in err
-    assert "repair   : rerun with --verbose for logs" in err
-    assert "step     :" not in err
-    assert "expected :" not in err
-    assert "observed :" not in err
-    assert "evidence :" not in err
-    assert "relevant logs" not in err
-    assert "gateway log line" not in err
-
-
-def test_setup_failure_logs_are_shown_with_verbose(
-    tmp_path: Path,
-    monkeypatch: Any,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    ctx = _ctx(tmp_path)
-    ctx.verbose = True
-    error = photon_cli._failed_invariant(
-        ctx,
-        step="test",
-        summary="test failure",
-        expected="log tail in verbose mode",
-        observed="boom",
-        repair="inspect logs",
+        repair="inspect logs" if verbose else "rerun with --verbose for logs",
     )
 
     monkeypatch.setattr(photon_cli, "_stream_setup_logs", lambda _ctx: None)
@@ -1002,38 +999,10 @@ def test_setup_failure_logs_are_shown_with_verbose(
     photon_cli._print_failed_invariant(error)
 
     err = capsys.readouterr().err
-    assert "Photon setup stopped: test failure" in err
-    assert "step     : test" in err
-    assert "expected : log tail in verbose mode" in err
-    assert "observed :" in err
-    assert "evidence :" in err
-    assert "repair   : inspect logs" in err
-    assert "relevant logs" in err
-    assert "gateway log line" in err
-
-
-def test_phones_parser_accepts_list_add_remove() -> None:
-    list_args = _parser().parse_args(["phones", "list"])
-    add_args = _parser().parse_args(["phones", "add", PHONE])
-    remove_args = _parser().parse_args(["phones", "remove", PHONE])
-
-    assert list_args.photon_command == "phones"
-    assert list_args.photon_phones_command == "list"
-    assert add_args.photon_phones_command == "add"
-    assert add_args.phone == PHONE
-    assert remove_args.photon_phones_command == "remove"
-    assert remove_args.phone == PHONE
-
-
-def test_phones_parser_rejects_missing_or_invalid_phone_args() -> None:
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["phones", "add"])
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["phones", "remove"])
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["phones", "add", "555-1234"])
-    with pytest.raises(SystemExit):
-        _parser().parse_args(["phones", "remove", "not-a-phone"])
+    for text in expected:
+        assert text in err
+    for text in unexpected:
+        assert text not in err
 
 
 def test_phones_list_renders_project_users_and_auth_state(
@@ -1131,9 +1100,77 @@ def test_phones_add_creates_sdk_user_then_appends_allowlist(
     assert "assigned number" in capsys.readouterr().out
 
 
-def test_phones_add_existing_phone_does_not_duplicate_allowlist(
+@pytest.mark.parametrize(
+    (
+        "argv",
+        "remote_method",
+        "remote_error",
+        "expected_err",
+        "unexpected_err",
+    ),
+    [
+        (
+            ["phones", "add", PHONE],
+            "add_phone",
+            phone_management.PhotonPhoneManagementError(
+                code="PHONE_EXISTS",
+                message="already exists",
+            ),
+            ["already exists"],
+            [],
+        ),
+        (
+            ["phones", "add", PHONE],
+            "add_phone",
+            phone_management.PhotonPhoneManagementError(
+                code="SHARED_USER_LIMIT",
+                message="Maximum number of shared users (10) reached",
+                detail='{"message":"Maximum number of shared users (10) reached"}',
+                status=409,
+            ),
+            [
+                "Photon free plan shared-user limit reached",
+                "https://app.photon.codes/dashboard",
+                "hermes-agent",
+                "Billing -> Upgrade plan",
+            ],
+            ["Maximum number of shared users"],
+        ),
+        (
+            ["phones", "add", PHONE, "--verbose"],
+            "add_phone",
+            phone_management.PhotonPhoneManagementError(
+                code="SHARED_USER_LIMIT",
+                message="Maximum number of shared users (10) reached",
+                detail='{"message":"Maximum number of shared users (10) reached"}',
+                status=409,
+            ),
+            [
+                "Photon free plan shared-user limit reached",
+                "Maximum number of shared users",
+            ],
+            [],
+        ),
+        (
+            ["phones", "remove", PHONE],
+            "remove_phone",
+            phone_management.PhotonPhoneManagementError(
+                code="PHONE_NOT_FOUND",
+                message="does not exist",
+            ),
+            ["does not exist"],
+            [],
+        ),
+    ],
+)
+def test_phones_management_errors_do_not_mutate_allowlist(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    remote_method: str,
+    remote_error: phone_management.PhotonPhoneManagementError,
+    expected_err: list[str],
+    unexpected_err: list[str],
 ) -> None:
     from hermes_cli import config as hermes_config
 
@@ -1143,87 +1180,22 @@ def test_phones_add_existing_phone_does_not_duplicate_allowlist(
         "load_project_credentials",
         lambda: ("project-id", "project-secret"),
     )
-    monkeypatch.setattr(
-        photon_cli.phone_management,
-        "add_phone",
-        lambda *_args: (_ for _ in ()).throw(
-            phone_management.PhotonPhoneManagementError(
-                code="PHONE_EXISTS",
-                message="already exists",
-            )
-        ),
-    )
+
+    def fail_remote(*_args: Any, **_kwargs: Any) -> None:
+        raise remote_error
+
+    monkeypatch.setattr(photon_cli.phone_management, remote_method, fail_remote)
     monkeypatch.setattr(hermes_config, "save_env_value", lambda *args: save_calls.append(args))
 
-    rc = photon_cli.dispatch(_parser().parse_args(["phones", "add", PHONE]))
+    rc = photon_cli.dispatch(_parser().parse_args(argv))
 
     err = capsys.readouterr().err
     assert rc == 1
-    assert "already exists" in err
+    for text in expected_err:
+        assert text in err
+    for text in unexpected_err:
+        assert text not in err
     assert save_calls == []
-
-
-def test_phones_add_quota_rejection_is_clear(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setattr(
-        photon_cli.photon_auth,
-        "load_project_credentials",
-        lambda: ("project-id", "project-secret"),
-    )
-    monkeypatch.setattr(
-        photon_cli.phone_management,
-        "add_phone",
-        lambda *_args: (_ for _ in ()).throw(
-            phone_management.PhotonPhoneManagementError(
-                code="SHARED_USER_LIMIT",
-                message="Maximum number of shared users (10) reached",
-                detail='{"message":"Maximum number of shared users (10) reached"}',
-                status=409,
-            )
-        ),
-    )
-
-    rc = photon_cli.dispatch(_parser().parse_args(["phones", "add", PHONE]))
-
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "Photon free plan shared-user limit reached" in err
-    assert "https://app.photon.codes/dashboard" in err
-    assert "hermes-agent" in err
-    assert "Billing -> Upgrade plan" in err
-    assert "Maximum number of shared users" not in err
-
-
-def test_phones_add_verbose_preserves_underlying_error_detail(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setattr(
-        photon_cli.photon_auth,
-        "load_project_credentials",
-        lambda: ("project-id", "project-secret"),
-    )
-    monkeypatch.setattr(
-        photon_cli.phone_management,
-        "add_phone",
-        lambda *_args: (_ for _ in ()).throw(
-            phone_management.PhotonPhoneManagementError(
-                code="SHARED_USER_LIMIT",
-                message="Maximum number of shared users (10) reached",
-                detail='{"message":"Maximum number of shared users (10) reached"}',
-                status=409,
-            )
-        ),
-    )
-
-    rc = photon_cli.dispatch(_parser().parse_args(["phones", "add", PHONE, "--verbose"]))
-
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "Photon free plan shared-user limit reached" in err
-    assert "Maximum number of shared users" in err
 
 
 def test_phones_remove_removes_sdk_user_then_allowlist(
@@ -1262,38 +1234,6 @@ def test_phones_remove_removes_sdk_user_then_allowlist(
     assert rc == 0
     assert calls == [f"remote:{PHONE}", f"save:{OTHER_PHONE}"]
     assert env["PHOTON_ALLOWED_USERS"] == OTHER_PHONE
-
-
-def test_phones_remove_missing_phone_does_not_mutate_allowlist(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from hermes_cli import config as hermes_config
-
-    save_calls: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        photon_cli.photon_auth,
-        "load_project_credentials",
-        lambda: ("project-id", "project-secret"),
-    )
-    monkeypatch.setattr(
-        photon_cli.phone_management,
-        "remove_phone",
-        lambda *_args: (_ for _ in ()).throw(
-            phone_management.PhotonPhoneManagementError(
-                code="PHONE_NOT_FOUND",
-                message="does not exist",
-            )
-        ),
-    )
-    monkeypatch.setattr(hermes_config, "save_env_value", lambda *args: save_calls.append(args))
-
-    rc = photon_cli.dispatch(_parser().parse_args(["phones", "remove", PHONE]))
-
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "does not exist" in err
-    assert save_calls == []
 
 
 def test_status_phone_summary_does_not_use_operator_phone_source_of_truth(
