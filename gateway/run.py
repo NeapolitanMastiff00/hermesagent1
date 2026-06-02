@@ -1845,6 +1845,16 @@ class GatewayRunner:
         # /new and /reset.  /model and other mid-session operations
         # preserve the queue.
         self._queued_events: Dict[str, List[MessageEvent]] = {}
+        # Kanban auto-react: per-session_key debouncer that turns terminal
+        # kanban events (blocked/gave_up/crashed/timed_out) into agent
+        # turns. The notifier still posts every event to the thread; this
+        # ADDITIONALLY wakes the agent so it can react. See
+        # gateway/kanban_react.py for the state-machine docstring.
+        from gateway.kanban_react import KanbanReactCoordinator as _KRC
+        self._kanban_react = _KRC(
+            flush_callback=self._kanban_react_flush,
+            debounce_seconds=10.0,
+        )
         self._pending_native_image_paths_by_session: Dict[str, List[str]] = {}
         self._busy_ack_ts: Dict[str, float] = {}  # last busy-ack timestamp per session (debounce)
         self._session_run_generation: Dict[str, int] = {}
@@ -5377,7 +5387,7 @@ class GatewayRunner:
                             await adapter.send(
                                 sub["chat_id"], msg, metadata=metadata,
                             )
-                            logger.debug(
+                            logger.info(
                                 "kanban notifier: delivered %s event for %s to %s/%s on board %s",
                                 kind, sub["task_id"], platform_str, sub["chat_id"], board_slug,
                             )
@@ -5406,6 +5416,54 @@ class GatewayRunner:
                                     )
                             # Reset the failure counter on success.
                             sub_fail_counts.pop(sub_key, None)
+                            # Auto-react: feed interesting events into
+                            # the per-session-key debouncer so the agent
+                            # gets a turn about them (batched). Filtered
+                            # to REACT_KINDS inside the coordinator.
+                            try:
+                                from gateway.kanban_react import (
+                                    KanbanReactEvent as _KRE,
+                                    REACT_KINDS as _REACT_KINDS,
+                                )
+                                if kind in _REACT_KINDS:
+                                    react_source = SessionSource(
+                                        platform=plat,
+                                        chat_id=str(sub["chat_id"]),
+                                        chat_name=sub.get("chat_name") or "",
+                                        chat_type=(
+                                            "thread" if sub.get("thread_id")
+                                            else "group"
+                                        ),
+                                        user_id="system:kanban-react",
+                                        user_name="Kanban",
+                                        thread_id=sub.get("thread_id") or "",
+                                    )
+                                    react_session_key = (
+                                        self._session_key_for_source(react_source)
+                                    )
+                                    # Strip the platform-emoji prefix and
+                                    # "Kanban <id>" header — we re-render
+                                    # in the preamble. Keep just the
+                                    # tail (reason / error / summary).
+                                    raw_summary = msg.split(":", 2)[-1].strip()
+                                    react_ev = _KRE(
+                                        task_id=str(sub["task_id"]),
+                                        kind=str(kind),
+                                        board=str(board_slug or ""),
+                                        summary=raw_summary,
+                                        received_at=time.monotonic(),
+                                    )
+                                    await self._kanban_react.record_event(
+                                        react_session_key,
+                                        react_ev,
+                                        source_proto=react_source.to_dict(),
+                                    )
+                            except Exception as _react_exc:
+                                logger.warning(
+                                    "kanban-react: record_event failed "
+                                    "(non-fatal): %s",
+                                    _react_exc,
+                                )
                         except Exception as exc:
                             fails = sub_fail_counts.get(sub_key, 0) + 1
                             sub_fail_counts[sub_key] = fails
@@ -5629,6 +5687,59 @@ class GatewayRunner:
                     "kanban notifier: artifact upload (%s) failed: %s",
                     path, exc,
                 )
+
+    async def _kanban_react_flush(
+        self,
+        session_key: str,
+        events: list,
+        source_proto: Optional[dict],
+    ) -> None:
+        """Coordinator callback: dispatch a batched react as a synthetic
+        internal MessageEvent into the normal gateway pipeline.
+
+        ``source_proto`` is the SessionSource.to_dict() snapshot captured
+        when the first event in the batch was recorded. We rehydrate it
+        here so the synthetic turn lands on the correct (platform, chat,
+        thread) destination.
+        """
+        if not events or not source_proto:
+            return
+        try:
+            from gateway.platforms.base import MessageEvent
+            from gateway.kanban_react import render_events_preamble
+            try:
+                source = SessionSource.from_dict(source_proto)
+            except Exception as exc:
+                logger.warning(
+                    "kanban-react: failed to rehydrate source for sk=%s: %s",
+                    session_key, exc,
+                )
+                return
+            preamble = render_events_preamble(events)
+            # Internal flag bypasses auth checks. The trailing prompt
+            # tells the agent what's expected — react, don't just narrate.
+            synthetic_text = (
+                f"{preamble}\n\n"
+                "[Auto-react: these events came in while you were idle. "
+                "Investigate, take action where appropriate (unblock, "
+                "retry, escalate, document), and reply briefly summarizing "
+                "what you did. If no action is needed, say so.]"
+            )
+            synthetic_event = MessageEvent(
+                text=synthetic_text,
+                source=source,
+                internal=True,
+            )
+            logger.info(
+                "kanban-react: dispatching synthetic turn sk=%s events=%d",
+                session_key, len(events),
+            )
+            await self._handle_message(synthetic_event)
+        except Exception as exc:
+            logger.warning(
+                "kanban-react: synthetic dispatch failed sk=%s: %s",
+                session_key, exc, exc_info=True,
+            )
 
     async def _kanban_dispatcher_watcher(self) -> None:
         """Embedded kanban dispatcher — one tick every `dispatch_interval_seconds`.
@@ -7205,6 +7316,27 @@ class GatewayRunner:
         await adapter.send(source.chat_id, content, metadata=metadata)
 
     async def _handle_message(self, event: MessageEvent) -> Optional[str]:
+        """Public entry: wraps _handle_message_impl so kanban-react can
+        track turn boundaries. mark_turn_done is invoked in finally so
+        a crashing turn still releases the in_flight flag."""
+        _react_sk: Optional[str] = None
+        try:
+            _react_sk = self._session_key_for_source(event.source)
+        except Exception:
+            _react_sk = None
+        try:
+            return await self._handle_message_impl(event)
+        finally:
+            if _react_sk:
+                try:
+                    await self._kanban_react.mark_turn_done(_react_sk)
+                except Exception as _kr_exc:
+                    logger.debug(
+                        "kanban-react: mark_turn_done failed (non-fatal): %s",
+                        _kr_exc,
+                    )
+
+    async def _handle_message_impl(self, event: MessageEvent) -> Optional[str]:
         """
         Handle an incoming message from any platform.
         
@@ -7222,6 +7354,29 @@ class GatewayRunner:
         # Internal events (e.g. background-process completion notifications)
         # are system-generated and must skip user authorization.
         is_internal = bool(getattr(event, "internal", False))
+
+        # Kanban auto-react piggyback: if this is a real user turn and the
+        # debouncer has events buffered for this session_key, prepend them
+        # as a preamble and cancel the pending synthetic flush. The user's
+        # turn covers them — no separate synthetic turn needed. Also marks
+        # the session as in_flight so events arriving DURING this turn
+        # batch into the next round.
+        if not is_internal:
+            try:
+                _react_sk = self._session_key_for_source(source)
+                _drained = await self._kanban_react.consume_for_user_turn(_react_sk)
+                if _drained:
+                    from gateway.kanban_react import render_events_preamble
+                    _preamble = render_events_preamble(_drained)
+                    event.text = (
+                        f"{_preamble}\n\n[User message follows]\n"
+                        f"{event.text or ''}"
+                    )
+            except Exception as _kr_exc:
+                logger.debug(
+                    "kanban-react: piggyback failed (non-fatal): %s",
+                    _kr_exc,
+                )
 
         # Fire pre_gateway_dispatch plugin hook for user-originated messages.
         # Plugins receive the MessageEvent and may return a dict influencing flow:
