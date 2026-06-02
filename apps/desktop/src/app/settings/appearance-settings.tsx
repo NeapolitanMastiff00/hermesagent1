@@ -242,7 +242,11 @@ export function AppearanceSettings() {
               <div className="text-sm font-medium">{t('settings:appearance.theme')}</div>
               <div className="mt-1 text-xs text-muted-foreground">{t('settings:appearance.themeDescription')}</div>
             </div>
-            {activeTheme && <Pill>{activeTheme.label}</Pill>}
+            {activeTheme && (
+              <Pill>
+                {t(`settings:appearance.theme.${activeTheme.name}.label`, { defaultValue: activeTheme.label })}
+              </Pill>
+            )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {availableThemes.map(theme => {
@@ -265,10 +269,10 @@ export function AppearanceSettings() {
                   <div className="mt-3 flex items-start justify-between gap-3 px-1">
                     <div className="min-w-0">
                       <div className="truncate text-[length:var(--conversation-text-font-size)] font-medium">
-                        {theme.label}
+                        {t(`settings:appearance.theme.${theme.name}.label`, { defaultValue: theme.label })}
                       </div>
                       <div className="mt-0.5 line-clamp-2 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-                        {theme.description}
+                        {t(`settings:appearance.theme.${theme.name}.description`, { defaultValue: theme.description })}
                       </div>
                     </div>
                     {active && (
