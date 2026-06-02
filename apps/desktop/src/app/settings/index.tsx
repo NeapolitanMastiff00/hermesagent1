@@ -1,5 +1,6 @@
 import { IconDownload, IconRefresh, IconUpload } from '@tabler/icons-react'
 import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { getHermesConfigDefaults, getHermesConfigRecord, saveHermesConfig } from '@/hermes'
 import { triggerHaptic } from '@/lib/haptics'
@@ -34,6 +35,7 @@ const SETTINGS_VIEWS: readonly SettingsViewId[] = [
 ]
 
 export function SettingsView({ gateway, onClose, onConfigSaved }: SettingsPageProps) {
+  const { t } = useTranslation()
   const [activeView, setActiveView] = useRouteEnumParam('tab', SETTINGS_VIEWS, 'config:model' as SettingsViewId)
 
   const [queries, setQueries] = useState<Record<SettingsQueryKey, string>>({
@@ -65,12 +67,12 @@ export function SettingsView({ gateway, onClose, onConfigSaved }: SettingsPagePr
       URL.revokeObjectURL(url)
       triggerHaptic('success')
     } catch (err) {
-      notifyError(err, 'Export failed')
+      notifyError(err, t('settings:exportFailed'))
     }
   }
 
   const resetConfig = async () => {
-    if (!window.confirm('Reset all settings to Hermes defaults?')) {
+    if (!window.confirm(t('settings:resetConfirm'))) {
       return
     }
 
@@ -79,7 +81,7 @@ export function SettingsView({ gateway, onClose, onConfigSaved }: SettingsPagePr
       triggerHaptic('success')
       onConfigSaved?.()
     } catch (err) {
-      notifyError(err, 'Reset failed')
+      notifyError(err, t('settings:resetFailed'))
     }
   }
 
@@ -100,13 +102,13 @@ export function SettingsView({ gateway, onClose, onConfigSaved }: SettingsPagePr
 
   return (
     <OverlayView
-      closeLabel="Close settings"
+      closeLabel={t('settings:close')}
       headerContent={
         <OverlaySearchInput
           containerClassName="w-[min(36rem,calc(100vw-32rem))] min-w-80"
           inputRef={searchInputRef}
           onChange={setQuery}
-          placeholder={SEARCH_PLACEHOLDER[queryKey]}
+          placeholder={t(SEARCH_PLACEHOLDER[queryKey])}
           value={query}
         />
       }
@@ -122,7 +124,7 @@ export function SettingsView({ gateway, onClose, onConfigSaved }: SettingsPagePr
                 active={activeView === view && !queries.config.trim()}
                 icon={s.icon}
                 key={s.id}
-                label={s.label}
+                label={t(s.label)}
                 onClick={() => setActiveView(view)}
               />
             )
@@ -131,42 +133,42 @@ export function SettingsView({ gateway, onClose, onConfigSaved }: SettingsPagePr
           <OverlayNavItem
             active={activeView === 'gateway'}
             icon={Globe}
-            label="Gateway"
+            label={t('settings:nav.gateway')}
             onClick={() => setActiveView('gateway')}
           />
           <OverlayNavItem
             active={activeView === 'keys'}
             icon={KeyRound}
-            label="API Keys"
+            label={t('settings:nav.keys')}
             onClick={() => setActiveView('keys')}
           />
           <OverlayNavItem
             active={activeView === 'tools'}
             icon={Package}
-            label="Skills & Tools"
+            label={t('settings:nav.tools')}
             onClick={() => setActiveView('tools')}
           />
           <OverlayNavItem
             active={activeView === 'mcp'}
             icon={Wrench}
-            label="MCP"
+            label={t('settings:nav.mcp')}
             onClick={() => setActiveView('mcp')}
           />
           <OverlayNavItem
             active={activeView === 'sessions'}
             icon={Archive}
-            label="Archived Chats"
+            label={t('settings:nav.sessions')}
             onClick={() => setActiveView('sessions')}
           />
           <div className="my-2 h-px bg-border/30" />
           <OverlayNavItem
             active={activeView === 'about'}
             icon={Info}
-            label="About"
+            label={t('settings:nav.about')}
             onClick={() => setActiveView('about')}
           />
           <div className="mt-auto flex items-center gap-1 pt-2">
-            <OverlayIconButton onClick={() => void exportConfig()} title="Export config">
+            <OverlayIconButton onClick={() => void exportConfig()} title={t('settings:exportConfig')}>
               <IconDownload className="size-3.5" />
             </OverlayIconButton>
             <OverlayIconButton
@@ -174,7 +176,7 @@ export function SettingsView({ gateway, onClose, onConfigSaved }: SettingsPagePr
                 triggerHaptic('open')
                 importInputRef.current?.click()
               }}
-              title="Import config"
+              title={t('settings:importConfig')}
             >
               <IconUpload className="size-3.5" />
             </OverlayIconButton>
@@ -184,7 +186,7 @@ export function SettingsView({ gateway, onClose, onConfigSaved }: SettingsPagePr
                 triggerHaptic('warning')
                 void resetConfig()
               }}
-              title="Reset to defaults"
+              title={t('settings:resetToDefaults')}
             >
               <IconRefresh className="size-3.5" />
             </OverlayIconButton>
