@@ -7,7 +7,8 @@ import type { AppLayoutProps } from '../app/interfaces.js'
 import { $isBlocked, $overlayState, patchOverlayState } from '../app/overlayStore.js'
 import { $uiState } from '../app/uiStore.js'
 import { INLINE_MODE, SHOW_FPS, TERMUX_TUI_MODE } from '../config/env.js'
-import { PLACEHOLDER } from '../content/placeholders.js'
+import { type TranslationKey, useI18n } from '../i18n/index.js'
+import { pick } from '../lib/text.js'
 import {
   COMPOSER_PROMPT_GAP_WIDTH,
   composerPromptWidth,
@@ -167,6 +168,7 @@ const ComposerPane = memo(function ComposerPane({
   status
 }: Pick<AppLayoutProps, 'actions' | 'composer' | 'status'>) {
   const ui = useStore($uiState)
+  const i18n = useI18n()
   const isBlocked = useStore($isBlocked)
   const sh = (composer.inputBuf[0] ?? composer.input).startsWith('!')
   const promptText = composerPromptText(ui.theme.brand.prompt, ui.info?.profile_name, sh, TERMUX_TUI_MODE, composer.cols)
@@ -175,6 +177,12 @@ const ComposerPane = memo(function ComposerPane({
   const inputColumns = stableComposerColumns(composer.cols, promptWidth, TERMUX_TUI_MODE)
   const inputHeight = inputVisualHeight(composer.input, inputColumns)
   const inputMouseRef = useRef<null | TextInputMouseApi>(null)
+
+  const placeholderKey = useMemo<TranslationKey>(() => pick([
+    'input.placeholder1', 'input.placeholder2', 'input.placeholder3',
+    'input.placeholder4', 'input.placeholder5', 'input.placeholder6',
+    'input.placeholder7'
+  ]), [])
 
   const captureInputDrag = (e: GutterMouseEvent) => {
     if (e.button !== 0) {
@@ -231,7 +239,7 @@ const ComposerPane = memo(function ComposerPane({
 
       {ui.bgTasks.size > 0 && (
         <Text color={ui.theme.color.muted}>
-          {ui.bgTasks.size} background {ui.bgTasks.size === 1 ? 'task' : 'tasks'} running
+          {i18n.t('task.backgroundRunning', { count: String(ui.bgTasks.size), noun: ui.bgTasks.size === 1 ? 'task' : 'tasks' })}
         </Text>
       )}
 
@@ -304,7 +312,7 @@ const ComposerPane = memo(function ComposerPane({
                   onChange={composer.updateInput}
                   onPaste={composer.handleTextPaste}
                   onSubmit={composer.submit}
-                  placeholder={composer.empty ? PLACEHOLDER : ui.busy ? 'Ctrl+C to interrupt…' : ''}
+                  placeholder={composer.empty ? i18n.t(placeholderKey) : ui.busy ? i18n.t('input.interruptHint') : ''}
                   value={composer.input}
                   voiceRecordKey={composer.voiceRecordKey}
                 />
@@ -371,7 +379,10 @@ const StatusRulePane = memo(function StatusRulePane({
         t={ui.theme}
         turnStartedAt={status.turnStartedAt}
         usage={ui.usage}
-        voiceLabel={status.voiceLabel}
+        voiceTts={status.voiceTts}
+        voiceEnabled={status.voiceEnabled}
+        voiceProcessing={status.voiceProcessing}
+        voiceRecording={status.voiceRecording}
       />
     </Box>
   )
