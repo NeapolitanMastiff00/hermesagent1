@@ -11463,7 +11463,7 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "dump", "fallback", "gateway", "hooks", "import", "insights",
         "gui", "desktop", "kanban", "login", "logout", "logs", "lsp", "mcp", "memory", "migrate",
         "model", "pairing", "plugins", "portal", "postinstall", "profile", "proxy",
-        "prompt-size",
+        "prompt-size", "proof",
         "send", "sessions", "setup",
         "skills", "slack", "status", "tools", "uninstall", "update",
         "version", "webhook", "whatsapp", "chat", "secrets", "security",
@@ -13557,6 +13557,42 @@ Examples:
         _register_curator_cli(curator_parser)
     except Exception as _exc:
         logging.getLogger(__name__).debug("curator CLI wiring failed: %s", _exc)
+
+    # =========================================================================
+    # proof command
+    # =========================================================================
+    proof_parser = subparsers.add_parser(
+        "proof",
+        help="Create durable local proof artifacts for agent actions",
+    )
+    proof_sub = proof_parser.add_subparsers(dest="proof_command")
+    proof_create = proof_sub.add_parser(
+        "create",
+        help="Create a proof artifact under the local proofs directory",
+    )
+    proof_create.add_argument("--title", required=True)
+    proof_create.add_argument("--status", default="recorded")
+    proof_create.add_argument("--rationale", default="")
+    proof_create.add_argument("--input", dest="inputs", action="append", default=[])
+    proof_create.add_argument("--file", dest="files", action="append", default=[])
+    proof_create.add_argument("--command", dest="commands", action="append", default=[])
+    proof_create.add_argument("--validation", dest="validations", action="append", default=[])
+    proof_create.add_argument("--related", dest="related", action="append", default=[])
+    proof_create.add_argument("--reference", dest="references", action="append", default=[])
+    proof_create.add_argument("--final-state", default="")
+    proof_create.add_argument("--output-dir", default="")
+    proof_create.add_argument("--json", action="store_true")
+
+    def cmd_proof(args):
+        sub = getattr(args, "proof_command", None)
+        if sub == "create":
+            from hermes_cli.proof_trail_cmd import proof_trail_command
+
+            proof_trail_command(args)
+            return
+        proof_parser.print_help()
+
+    proof_parser.set_defaults(func=cmd_proof)
 
     # =========================================================================
     # memory command
