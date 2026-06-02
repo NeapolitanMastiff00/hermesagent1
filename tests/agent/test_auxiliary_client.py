@@ -3100,6 +3100,41 @@ class TestBuildCallKwargsToolDedup:
         )
         assert "tools" not in kwargs
 
+    def test_stream_flag_is_forwarded(self):
+        kwargs = _build_call_kwargs(
+            provider="openai", model="gpt-4o", messages=[], stream=True,
+        )
+        assert kwargs["stream"] is True
+
+
+class TestCallLlmStreaming:
+    def test_streaming_chunks_are_collected_into_response_like_object(self):
+        def chunk(text):
+            return SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content=text))]
+            )
+
+        fake_client = MagicMock()
+        fake_client.base_url = "https://example.test/v1"
+        fake_client.chat.completions.create.return_value = iter([
+            chunk("hello"),
+            chunk(" "),
+            chunk("world"),
+        ])
+
+        with (
+            patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("openai", "gpt-test", None, None, None)),
+            patch("agent.auxiliary_client._get_cached_client", return_value=(fake_client, "gpt-test")),
+        ):
+            resp = call_llm(
+                task="compression",
+                messages=[{"role": "user", "content": "hi"}],
+                stream=True,
+            )
+
+        assert resp.choices[0].message.content == "hello world"
+        assert fake_client.chat.completions.create.call_args.kwargs["stream"] is True
+
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
