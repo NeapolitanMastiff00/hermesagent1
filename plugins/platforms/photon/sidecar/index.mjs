@@ -1,4 +1,4 @@
-// Hermes Agent — Photon Spectrum private worker
+// Hermes Agent — Photon Spectrum private sidecar
 //
 // This process is launched by plugins/platforms/photon/adapter.py. It is a
 // private stdio bridge to the TypeScript-only Spectrum SDK; it does not listen
@@ -27,7 +27,7 @@
 //   node index.mjs --send-once
 //   stdin JSON lines:
 //     {requestId, type:"send", spaceId, text}
-//   The worker initializes Spectrum for outbound delivery only and does not
+//   The sidecar initializes Spectrum for outbound delivery only and does not
 //   consume app.messages.
 
 import readline from "node:readline";
@@ -36,10 +36,10 @@ const projectId = process.env.PHOTON_PROJECT_ID;
 const projectSecret = process.env.PHOTON_PROJECT_SECRET;
 const managementMode =
   process.argv.includes("--management") ||
-  process.env.PHOTON_WORKER_MODE === "management";
+  process.env.PHOTON_SIDECAR_MODE === "management";
 const sendOnceMode =
   process.argv.includes("--send-once") ||
-  process.env.PHOTON_WORKER_MODE === "send-once";
+  process.env.PHOTON_SIDECAR_MODE === "send-once";
 const E164_RE = /^\+[1-9]\d{6,14}$/;
 const SENT_ECHO_TTL_MS = 5 * 60 * 1000;
 
@@ -394,7 +394,7 @@ function managementErrorPayload(error) {
   };
 }
 
-async function runManagementWorker() {
+async function runManagementSidecar() {
   emit({
     type: "ready",
     pid: process.pid,
@@ -415,7 +415,7 @@ async function runManagementWorker() {
         type: "error",
         error: {
           code: "BAD_JSON",
-          message: "invalid worker command JSON",
+          message: "invalid sidecar command JSON",
           retryable: false,
         },
       });
@@ -575,7 +575,7 @@ if (!projectId || !projectSecret) {
 }
 
 if (managementMode) {
-  await runManagementWorker();
+  await runManagementSidecar();
   process.exit(0);
 }
 
@@ -591,7 +591,7 @@ try {
     error: {
       code: "MISSING_SPECTRUM_SDK",
       message:
-        "spectrum-ts is not installed. Run npm install inside plugins/platforms/photon/adapter_worker. " +
+        "spectrum-ts is not installed. Run npm install inside plugins/platforms/photon/sidecar. " +
         (error && error.message ? error.message : String(error)),
       retryable: false,
     },
@@ -737,7 +737,7 @@ async function handleCommand(command) {
   }
 }
 
-async function runSendOnceWorker() {
+async function runSendOnceSidecar() {
   emit({
     type: "ready",
     pid: process.pid,
@@ -762,7 +762,7 @@ async function runSendOnceWorker() {
         type: "error",
         error: {
           code: "BAD_JSON",
-          message: "invalid worker command JSON",
+          message: "invalid sidecar command JSON",
           retryable: false,
         },
       });
@@ -775,7 +775,7 @@ async function runSendOnceWorker() {
 }
 
 if (sendOnceMode) {
-  await runSendOnceWorker();
+  await runSendOnceSidecar();
   process.exit(0);
 }
 
@@ -819,7 +819,7 @@ rl.on("line", (line) => {
       type: "error",
       error: {
         code: "BAD_JSON",
-        message: "invalid worker command JSON",
+        message: "invalid sidecar command JSON",
         retryable: false,
       },
     });

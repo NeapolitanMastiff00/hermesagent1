@@ -20,8 +20,8 @@ The Python adapter owns Hermes behavior: inbound event normalization, sender
 authorization, `MessageEvent` creation, outbound payload construction,
 `SendResult` mapping, health/status, and current-home runtime state.
 
-The Spectrum SDK currently runs from a private Node adapter module because the
-SDK is TypeScript-based. Hermes starts that module over stdio from
+The Spectrum SDK currently runs from a private Node sidecar because the
+SDK is TypeScript-based. Hermes starts that sidecar over stdio from
 `adapter.py`; it is not a public server and does not expose local or public HTTP
 endpoints.
 
@@ -49,7 +49,7 @@ Setup will:
 - seed `PHOTON_HOME_CHANNEL=any;-;+E164` and
   `PHOTON_HOME_CHANNEL_NAME=You (iMessage)` when unset
 - authorize the operator phone for Hermes gateway access
-- install adapter module dependencies when needed
+- install sidecar dependencies when needed
 - enable `platforms.photon.enabled=true`
 
 `PHOTON_OPERATOR_PHONE` and `PHOTON_ASSIGNED_PHONE_NUMBER` are last-setup/status
@@ -61,12 +61,12 @@ runtime authorization is controlled by `PHOTON_ALLOWED_USERS` and
 Setup preserves any existing `PHOTON_HOME_CHANNEL`, so custom cron/proactive
 delivery targets are not overwritten. With the seeded operator DM, cron jobs and
 other proactive sends can use `deliver=photon`; if cron is running outside the
-gateway process, Hermes starts a private send-once worker that does not consume
+gateway process, Hermes starts a private send-once sidecar that does not consume
 the inbound Spectrum stream.
 
 After setup, start or restart the Hermes gateway. The gateway loads
 `plugins/platforms/photon/adapter.py`, and the adapter starts the private SDK
-worker and subscribes to inbound Spectrum events.
+sidecar and subscribes to inbound Spectrum events.
 
 Only one Hermes gateway process can stream a given Photon Spectrum project at a
 time. If Photon status reports that the project is already in use, stop the
@@ -130,7 +130,7 @@ Status shows:
 - assigned Photon/iMessage number when Photon returns one
 - home channel and home channel label
 - concise phones summary
-- adapter module dependency state
+- sidecar dependency state
 - adapter runtime health
 - authorized sender state
 - next step

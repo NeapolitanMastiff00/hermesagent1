@@ -254,7 +254,7 @@ def test_send_rejects_bad_payload_without_retry(
     assert "chat_id" in (result.error or "")
 
 
-def test_connect_acquires_project_lock_before_worker_start(
+def test_connect_acquires_project_lock_before_sidecar_start(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -271,13 +271,13 @@ def test_connect_acquires_project_lock_before_worker_start(
     async def fake_start() -> None:
         order.append("start")
 
-    monkeypatch.setattr(adapter, "_start_sdk_worker", fake_start)
+    monkeypatch.setattr(adapter, "_start_sdk_sidecar", fake_start)
 
     assert asyncio.run(adapter.connect()) is True
     assert order == ["lock:project-id", "start"]
 
 
-def test_connect_lock_failure_prevents_worker_start(
+def test_connect_lock_failure_prevents_sidecar_start(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -296,8 +296,8 @@ def test_connect_lock_failure_prevents_worker_start(
     monkeypatch.setattr(adapter, "_acquire_platform_lock", deny_lock)
     monkeypatch.setattr(
         adapter,
-        "_start_sdk_worker",
-        lambda: pytest.fail("worker must not start when lock acquisition fails"),
+        "_start_sdk_sidecar",
+        lambda: pytest.fail("sidecar must not start when lock acquisition fails"),
     )
 
     assert asyncio.run(adapter.connect()) is False
@@ -319,9 +319,9 @@ def test_connect_releases_lock_after_startup_failure(
     monkeypatch.setattr(adapter, "_release_platform_lock", lambda: released.append(True))
 
     async def fail_start() -> None:
-        raise photon_adapter.RetryableAdapterError("SDK_WORKER_FAILED", "boom")
+        raise photon_adapter.RetryableAdapterError("SDK_SIDECAR_FAILED", "boom")
 
-    monkeypatch.setattr(adapter, "_start_sdk_worker", fail_start)
+    monkeypatch.setattr(adapter, "_start_sdk_sidecar", fail_start)
 
     assert asyncio.run(adapter.connect()) is False
     assert released == [True]
@@ -338,7 +338,7 @@ def test_disconnect_releases_project_lock(
     async def fake_stop() -> None:
         return None
 
-    monkeypatch.setattr(adapter, "_stop_sdk_worker", fake_stop)
+    monkeypatch.setattr(adapter, "_stop_sdk_sidecar", fake_stop)
     monkeypatch.setattr(adapter, "_release_platform_lock", lambda: released.append(True))
 
     asyncio.run(adapter.disconnect())
@@ -346,7 +346,7 @@ def test_disconnect_releases_project_lock(
     assert released == [True]
 
 
-def test_worker_stdout_ignores_invalid_json_and_keeps_reading(
+def test_sidecar_stdout_ignores_invalid_json_and_keeps_reading(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -367,8 +367,8 @@ def test_worker_stdout_ignores_invalid_json_and_keeps_reading(
         stdout = FakeStdout()
 
     async def run() -> None:
-        adapter._worker_ready = asyncio.get_running_loop().create_future()
-        await adapter._read_worker_stdout(FakeProc())  # type: ignore[arg-type]
+        adapter._sidecar_ready = asyncio.get_running_loop().create_future()
+        await adapter._read_sidecar_stdout(FakeProc())  # type: ignore[arg-type]
 
     asyncio.run(run())
 
@@ -384,7 +384,7 @@ def test_stream_error_marks_failed(
     adapter._running = True
 
     asyncio.run(
-        adapter._handle_worker_message(
+        adapter._handle_sidecar_message(
             {
                 "type": "stream_error",
                 "error": {
@@ -412,7 +412,7 @@ def test_stream_error_fails_pending_requests(
     async def run() -> None:
         pending = asyncio.get_running_loop().create_future()
         adapter._pending_requests["req-1"] = pending
-        await adapter._handle_worker_message(
+        await adapter._handle_sidecar_message(
             {
                 "type": "stream_error",
                 "error": {
@@ -430,7 +430,7 @@ def test_stream_error_fails_pending_requests(
     asyncio.run(run())
 
 
-def test_worker_exit_marks_failed(
+def test_sidecar_exit_marks_failed(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -445,18 +445,18 @@ def test_worker_exit_marks_failed(
             return 12
 
     proc = FakeProc()
-    adapter._worker_proc = proc  # type: ignore[assignment]
+    adapter._sidecar_proc = proc  # type: ignore[assignment]
 
-    asyncio.run(adapter._watch_worker_exit(proc))  # type: ignore[arg-type]
+    asyncio.run(adapter._watch_sidecar_exit(proc))  # type: ignore[arg-type]
 
     assert adapter._adapter_state == "failed"
     assert adapter._sdk_connected is False
     assert adapter.is_connected is False
     assert adapter._last_error is not None
-    assert adapter._last_error["code"] == "SDK_WORKER_EXITED"
+    assert adapter._last_error["code"] == "SDK_SIDECAR_EXITED"
 
 
-def test_worker_exit_fails_pending_requests(
+def test_sidecar_exit_fails_pending_requests(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -473,9 +473,9 @@ def test_worker_exit_fails_pending_requests(
         pending = asyncio.get_running_loop().create_future()
         adapter._pending_requests["req-1"] = pending
         proc = FakeProc()
-        adapter._worker_proc = proc  # type: ignore[assignment]
+        adapter._sidecar_proc = proc  # type: ignore[assignment]
 
-        await adapter._watch_worker_exit(proc)  # type: ignore[arg-type]
+        await adapter._watch_sidecar_exit(proc)  # type: ignore[arg-type]
 
         assert pending.done()
         with pytest.raises(photon_adapter.RetryableAdapterError):
@@ -494,7 +494,7 @@ def test_runtime_state_is_current_home_adapter_status(
         pid = 456
         returncode = None
 
-    adapter._worker_proc = FakeProc()  # type: ignore[assignment]
+    adapter._sidecar_proc = FakeProc()  # type: ignore[assignment]
     adapter._sdk_connected = True
     adapter._adapter_state = "connected"
     adapter._started_at = "2026-05-30T12:00:00+00:00"
@@ -555,12 +555,12 @@ def test_standalone_send_rejects_media(
     assert "media attachments" in result["error"]
 
 
-def test_standalone_send_rejects_missing_worker_deps(
+def test_standalone_send_rejects_missing_sidecar_deps(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
     monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
-    monkeypatch.setattr(photon_adapter, "_ADAPTER_WORKER_DIR", tmp_path)
+    monkeypatch.setattr(photon_adapter, "_SIDECAR_DIR", tmp_path)
 
     result = asyncio.run(
         photon_adapter._standalone_send(
@@ -570,10 +570,10 @@ def test_standalone_send_rejects_missing_worker_deps(
         )
     )
 
-    assert "adapter worker deps are not installed" in result["error"]
+    assert "sidecar deps are not installed" in result["error"]
 
 
-def test_standalone_send_maps_worker_success(
+def test_standalone_send_maps_sidecar_success(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -581,13 +581,13 @@ def test_standalone_send_maps_worker_success(
     calls: list[dict[str, Any]] = []
 
     monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
-    monkeypatch.setattr(photon_adapter, "_ADAPTER_WORKER_DIR", tmp_path)
+    monkeypatch.setattr(photon_adapter, "_SIDECAR_DIR", tmp_path)
 
     async def fake_send_once(**kwargs: Any) -> dict[str, Any]:
         calls.append(kwargs)
         return {"messageId": "sent-1", "raw": {"id": "sent-1"}}
 
-    monkeypatch.setattr(photon_adapter, "_send_once_via_worker", fake_send_once)
+    monkeypatch.setattr(photon_adapter, "_send_once_via_sidecar", fake_send_once)
 
     result = asyncio.run(
         photon_adapter._standalone_send(
@@ -618,13 +618,13 @@ def test_standalone_send_truncates_to_photon_limit(
     captured: dict[str, Any] = {}
 
     monkeypatch.setattr(photon_adapter.shutil, "which", lambda _value: "/usr/bin/node")
-    monkeypatch.setattr(photon_adapter, "_ADAPTER_WORKER_DIR", tmp_path)
+    monkeypatch.setattr(photon_adapter, "_SIDECAR_DIR", tmp_path)
 
     async def fake_send_once(**kwargs: Any) -> dict[str, Any]:
         captured.update(kwargs)
         return {"messageId": "sent-1"}
 
-    monkeypatch.setattr(photon_adapter, "_send_once_via_worker", fake_send_once)
+    monkeypatch.setattr(photon_adapter, "_send_once_via_sidecar", fake_send_once)
 
     result = asyncio.run(
         photon_adapter._standalone_send(
@@ -638,8 +638,8 @@ def test_standalone_send_truncates_to_photon_limit(
     assert len(captured["text"]) == photon_adapter._MAX_MESSAGE_LENGTH
 
 
-def test_worker_send_once_mode_is_before_inbound_stream() -> None:
-    source = (photon_adapter._ADAPTER_WORKER_ENTRYPOINT).read_text()
+def test_sidecar_send_once_mode_is_before_inbound_stream() -> None:
+    source = (photon_adapter._SIDECAR_ENTRYPOINT).read_text()
 
     assert "sendOnceMode" in source
     assert "mode: \"send-once\"" in source

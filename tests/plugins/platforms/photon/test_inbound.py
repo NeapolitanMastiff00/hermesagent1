@@ -41,7 +41,7 @@ def _sdk_text_event(message_id: str = "msg-1") -> dict[str, Any]:
     }
 
 
-def test_worker_event_dispatches_message_event(
+def test_sidecar_event_dispatches_message_event(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -54,7 +54,7 @@ def test_worker_event_dispatches_message_event(
     monkeypatch.setattr(adapter, "handle_message", capture)
 
     asyncio.run(
-        adapter._handle_worker_message(
+        adapter._handle_sidecar_message(
             {"type": "event", "event": _sdk_text_event("msg-1")}
         )
     )
@@ -70,7 +70,7 @@ def test_worker_event_dispatches_message_event(
     assert event.source.user_id == "+15550001000"
 
 
-def test_worker_event_dedupes_repeated_message_id(
+def test_sidecar_event_dedupes_repeated_message_id(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -81,15 +81,15 @@ def test_worker_event_dedupes_repeated_message_id(
         events.append(event)
 
     monkeypatch.setattr(adapter, "handle_message", capture)
-    worker_message = {"type": "event", "event": _sdk_text_event("msg-duplicate")}
+    sidecar_message = {"type": "event", "event": _sdk_text_event("msg-duplicate")}
 
-    asyncio.run(adapter._handle_worker_message(worker_message))
-    asyncio.run(adapter._handle_worker_message(worker_message))
+    asyncio.run(adapter._handle_sidecar_message(sidecar_message))
+    asyncio.run(adapter._handle_sidecar_message(sidecar_message))
 
     assert [event.message_id for event in events] == ["msg-duplicate"]
 
 
-def test_worker_event_attachment_becomes_metadata_marker(
+def test_sidecar_event_attachment_becomes_metadata_marker(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -102,7 +102,7 @@ def test_worker_event_attachment_becomes_metadata_marker(
     monkeypatch.setattr(adapter, "handle_message", capture)
 
     asyncio.run(
-        adapter._handle_worker_message(
+        adapter._handle_sidecar_message(
             {
                 "type": "event",
                 "event": {
@@ -125,7 +125,7 @@ def test_worker_event_attachment_becomes_metadata_marker(
     assert events[0].message_type is MessageType.PHOTO
 
 
-def test_malformed_worker_event_is_ignored(
+def test_malformed_sidecar_event_is_ignored(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -138,7 +138,7 @@ def test_malformed_worker_event_is_ignored(
     monkeypatch.setattr(adapter, "handle_message", capture)
 
     asyncio.run(
-        adapter._handle_worker_message(
+        adapter._handle_sidecar_message(
             {
                 "type": "event",
                 "event": {
@@ -153,7 +153,7 @@ def test_malformed_worker_event_is_ignored(
     assert events == []
 
 
-def test_worker_event_updates_runtime_state(
+def test_sidecar_event_updates_runtime_state(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -165,7 +165,7 @@ def test_worker_event_updates_runtime_state(
     monkeypatch.setattr(adapter, "handle_message", capture)
 
     asyncio.run(
-        adapter._handle_worker_message(
+        adapter._handle_sidecar_message(
             {"type": "event", "event": _sdk_text_event("msg-state")}
         )
     )

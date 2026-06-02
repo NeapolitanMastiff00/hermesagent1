@@ -2,7 +2,7 @@
 
 The Spectrum SDK does not currently expose typed project-user management
 helpers, so the Hermes Photon CLI keeps the Node adapter boundary and asks the
-private worker to perform management-plane calls over stdio JSON lines.
+private sidecar to perform management-plane calls over stdio JSON lines.
 """
 from __future__ import annotations
 
@@ -15,14 +15,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 
-_ADAPTER_WORKER_DIR = Path(__file__).parent / "adapter_worker"
-_ADAPTER_WORKER_ENTRYPOINT = _ADAPTER_WORKER_DIR / "index.mjs"
+_SIDECAR_DIR = Path(__file__).parent / "sidecar"
+_SIDECAR_ENTRYPOINT = _SIDECAR_DIR / "index.mjs"
 _DEFAULT_TIMEOUT_SECONDS = 45.0
 
 
 @dataclass
 class PhotonPhoneManagementError(RuntimeError):
-    """Structured failure returned by the private Photon worker."""
+    """Structured failure returned by the private Photon sidecar."""
 
     code: str
     message: str
@@ -75,11 +75,11 @@ def _run_management_command(
             message="Node.js is required for Photon phone management",
             retryable=False,
         )
-    if not _ADAPTER_WORKER_ENTRYPOINT.exists():
+    if not _SIDECAR_ENTRYPOINT.exists():
         raise PhotonPhoneManagementError(
-            code="MISSING_WORKER",
-            message="Photon adapter worker entrypoint is missing",
-            detail=str(_ADAPTER_WORKER_ENTRYPOINT),
+            code="MISSING_SIDECAR",
+            message="Photon sidecar entrypoint is missing",
+            detail=str(_SIDECAR_ENTRYPOINT),
             retryable=False,
         )
 
@@ -91,8 +91,8 @@ def _run_management_command(
 
     try:
         proc = subprocess.run(  # noqa: S603
-            [node_bin, str(_ADAPTER_WORKER_ENTRYPOINT), "--management"],
-            cwd=str(_ADAPTER_WORKER_DIR),
+            [node_bin, str(_SIDECAR_ENTRYPOINT), "--management"],
+            cwd=str(_SIDECAR_DIR),
             input=json.dumps(body) + "\n",
             capture_output=True,
             text=True,
@@ -109,8 +109,8 @@ def _run_management_command(
         ) from exc
     except OSError as exc:
         raise PhotonPhoneManagementError(
-            code="MANAGEMENT_WORKER_FAILED",
-            message="could not start Photon phone management worker",
+            code="MANAGEMENT_SIDECAR_FAILED",
+            message="could not start Photon phone management sidecar",
             detail=str(exc),
             retryable=True,
         ) from exc
@@ -119,8 +119,8 @@ def _run_management_command(
     if response is None:
         detail = (proc.stderr or proc.stdout or "").strip()
         raise PhotonPhoneManagementError(
-            code="NO_WORKER_RESPONSE",
-            message="Photon phone management worker returned no response",
+            code="NO_SIDECAR_RESPONSE",
+            message="Photon phone management sidecar returned no response",
             detail=detail,
             retryable=proc.returncode != 0,
         )

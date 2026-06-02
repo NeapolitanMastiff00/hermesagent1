@@ -30,7 +30,7 @@ from hermes_constants import get_hermes_home
 from . import auth as photon_auth
 from . import phone_management
 
-_ADAPTER_WORKER_DIR = Path(__file__).parent / "adapter_worker"
+_SIDECAR_DIR = Path(__file__).parent / "sidecar"
 _MIN_SPECTRUM_TS_VERSION = (1, 17, 1)
 _FIXED_PROJECT_NAME = "hermes-agent"
 _PHONE_FORMAT = "+<country-code><number>"
@@ -134,7 +134,7 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     p_setup.add_argument("--email", default=None)
     p_setup.add_argument("--no-browser", action="store_true")
     p_setup.add_argument("--skip-adapter-install", action="store_true",
-                         help="Skip `npm install` inside the adapter worker directory")
+                         help="Skip `npm install` inside the sidecar directory")
     p_setup.add_argument("-v", "--verbose", action="store_true",
                          help="Stream existing gateway/Photon logs while setup waits")
 
@@ -366,7 +366,7 @@ def _run_setup_reconciler(ctx: _PhotonSetupContext) -> None:
     ctx.dashboard_token = token
     _ensure_fixed_spectrum_project(ctx, token)
     _ensure_operator_phone(ctx)
-    _ensure_adapter_worker_ready(ctx)
+    _ensure_sidecar_ready(ctx)
     _ensure_photon_gateway_platform_enabled(ctx)
     ctx.runtime_secrets_changed = False
     _report_gateway_handoff(ctx)
@@ -869,56 +869,56 @@ def _require_project_user_by_phone(
     )
 
 
-def _ensure_adapter_worker_ready(ctx: _PhotonSetupContext) -> None:
-    print("[adapter] Verifying Spectrum adapter worker dependencies...")
+def _ensure_sidecar_ready(ctx: _PhotonSetupContext) -> None:
+    print("[adapter] Verifying Spectrum sidecar dependencies...")
     node_bin = os.getenv("PHOTON_NODE_BIN") or "node"
     if not shutil.which(node_bin):
         raise _failed_invariant(
             ctx,
-            step="adapter worker dependencies",
-            summary="Node.js is not available for the Photon adapter worker",
+            step="sidecar dependencies",
+            summary="Node.js is not available for the Photon sidecar",
             expected="Node.js 20.18.1+ is on PATH or PHOTON_NODE_BIN points to it",
             observed=f"missing node binary: {node_bin}",
-            evidence={"adapter_worker_dir": str(_ADAPTER_WORKER_DIR)},
+            evidence={"sidecar_dir": str(_SIDECAR_DIR)},
             repair="install Node.js 20.18.1+, then rerun setup",
         )
 
-    status = _adapter_worker_dependency_status()
+    status = _sidecar_dependency_status()
     if status.startswith("✓"):
         print(f"  {status}")
         return
     if getattr(ctx.args, "skip_adapter_install", False):
         raise _failed_invariant(
             ctx,
-            step="adapter worker dependencies",
-            summary="Photon adapter worker dependencies are not installed",
+            step="sidecar dependencies",
+            summary="Photon sidecar dependencies are not installed",
             expected="spectrum-ts dependency is installed and current",
             observed=status,
-            evidence={"adapter_worker_dir": str(_ADAPTER_WORKER_DIR)},
+            evidence={"sidecar_dir": str(_SIDECAR_DIR)},
             repair="rerun setup without `--skip-adapter-install`",
         )
 
-    rc = _install_adapter_worker()
+    rc = _install_sidecar()
     if rc != 0:
         raise _failed_invariant(
             ctx,
-            step="adapter worker dependencies",
-            summary="npm install failed for the Photon adapter worker",
+            step="sidecar dependencies",
+            summary="npm install failed for the Photon sidecar",
             expected="npm install completes successfully",
             observed=f"npm exited with {rc}",
-            evidence={"adapter_worker_dir": str(_ADAPTER_WORKER_DIR)},
+            evidence={"sidecar_dir": str(_SIDECAR_DIR)},
             repair="fix npm/Node errors shown above, then rerun setup",
         )
-    status = _adapter_worker_dependency_status()
+    status = _sidecar_dependency_status()
     if not status.startswith("✓"):
         raise _failed_invariant(
             ctx,
-            step="adapter worker dependencies",
-            summary="Photon adapter worker dependencies still are not runnable after install",
+            step="sidecar dependencies",
+            summary="Photon sidecar dependencies still are not runnable after install",
             expected="spectrum-ts dependency is installed and current",
             observed=status,
-            evidence={"adapter_worker_dir": str(_ADAPTER_WORKER_DIR)},
-            repair="inspect npm output in the adapter worker directory, then rerun setup",
+            evidence={"sidecar_dir": str(_SIDECAR_DIR)},
+            repair="inspect npm output in the sidecar directory, then rerun setup",
         )
     print(f"  {status}")
 
@@ -1301,7 +1301,7 @@ def _interactive_setup_already_configured() -> bool:
     node_bin = os.getenv("PHOTON_NODE_BIN") or "node"
     if not shutil.which(node_bin):
         return False
-    if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
+    if not (_SIDECAR_DIR / "node_modules").exists():
         return False
     operator_phone = _get_env_value("PHOTON_OPERATOR_PHONE") or ""
     if not operator_phone:
@@ -1895,7 +1895,7 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     # The two non-credential rows live here so the helper stays purely
     # about credentials.
     node_bin = os.getenv("PHOTON_NODE_BIN") or shutil.which("node")
-    adapter_deps_status = _adapter_worker_dependency_status()
+    sidecar_deps_status = _sidecar_dependency_status()
     adapter_runtime = _read_adapter_runtime_state(ctx.hermes_home)
     project_name = _get_env_value("PHOTON_PROJECT_NAME") or _FIXED_PROJECT_NAME
     operator_phone = _get_env_value("PHOTON_OPERATOR_PHONE") or "✗ missing"
@@ -1929,13 +1929,13 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     print(f"  phones summary      : {phones_summary}")
     print("  gateway lifecycle   : managed by Hermes core")
     print(f"  node binary         : {node_bin or '✗ missing (install Node 20.18.1+)'}")
-    print(f"  adapter deps        : {adapter_deps_status}")
+    print(f"  sidecar deps        : {sidecar_deps_status}")
     print(f"  adapter runtime     : {_format_adapter_runtime_status(adapter_runtime)}")
     print(f"  authorized phones   : {_photon_sender_access_status()}")
     print(
         "  next step           : "
         + _next_status_step(
-            adapter_deps_status,
+            sidecar_deps_status,
             adapter_runtime=adapter_runtime,
         )
     )
@@ -1943,7 +1943,7 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     return 0
 
 
-def _install_adapter_worker() -> int:
+def _install_sidecar() -> int:
     npm = shutil.which("npm") or "npm"
     if not shutil.which(npm):
         print(
@@ -1952,10 +1952,10 @@ def _install_adapter_worker() -> int:
             file=sys.stderr,
         )
         return 1
-    print(f"  $ cd {_ADAPTER_WORKER_DIR} && {npm} install")
+    print(f"  $ cd {_SIDECAR_DIR} && {npm} install")
     proc = subprocess.run(  # noqa: S603
         [npm, "install"],
-        cwd=str(_ADAPTER_WORKER_DIR),
+        cwd=str(_SIDECAR_DIR),
         check=False,
     )
     if proc.returncode != 0:
@@ -1963,8 +1963,8 @@ def _install_adapter_worker() -> int:
     return proc.returncode
 
 
-def _adapter_worker_dependency_status() -> str:
-    if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
+def _sidecar_dependency_status() -> str:
+    if not (_SIDECAR_DIR / "node_modules").exists():
         return f"✗ run `hermes photon setup {_PHONE_ARG_PLACEHOLDER}`"
 
     version, problems = _installed_spectrum_ts()
@@ -1998,7 +1998,7 @@ def _installed_spectrum_ts() -> tuple[Optional[str], list[Any]]:
     try:
         proc = subprocess.run(  # noqa: S603
             [npm, "ls", "spectrum-ts", "--depth=0", "--json"],
-            cwd=str(_ADAPTER_WORKER_DIR),
+            cwd=str(_SIDECAR_DIR),
             capture_output=True,
             text=True,
             check=False,
@@ -2242,7 +2242,7 @@ def _dashboard_token_status() -> str:
 
 
 def _next_status_step(
-    adapter_deps_status: str,
+    sidecar_deps_status: str,
     *,
     adapter_runtime: Optional[dict[str, Any]] = None,
 ) -> str:
@@ -2251,7 +2251,7 @@ def _next_status_step(
         return f"hermes photon setup {_PHONE_ARG_PLACEHOLDER}"
     if not (project_id and project_secret):
         return f"hermes photon setup {_PHONE_ARG_PLACEHOLDER}"
-    if adapter_deps_status.startswith("✗"):
+    if sidecar_deps_status.startswith("✗"):
         return f"hermes photon setup {_PHONE_ARG_PLACEHOLDER}"
     if not (_get_env_value("PHOTON_HOME_CHANNEL") or "").strip():
         return (

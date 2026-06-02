@@ -427,7 +427,7 @@ def test_new_setup_reconciler_uses_adapter_flow(
         lambda _ctx, _token: calls.append("project"),
     )
     monkeypatch.setattr(photon_cli, "_ensure_operator_phone", lambda _ctx: calls.append("phone"))
-    monkeypatch.setattr(photon_cli, "_ensure_adapter_worker_ready", lambda _ctx: calls.append("deps"))
+    monkeypatch.setattr(photon_cli, "_ensure_sidecar_ready", lambda _ctx: calls.append("deps"))
     monkeypatch.setattr(photon_cli, "_ensure_photon_gateway_platform_enabled", lambda _ctx: calls.append("platform"))
     monkeypatch.setattr(photon_cli, "_report_gateway_handoff", lambda _ctx: calls.append("handoff"))
 
@@ -510,8 +510,8 @@ def test_primary_setup_reconciler_stays_inside_photon_boundary(
     monkeypatch.setattr(photon_cli, "_ensure_operator_phone", record("operator-phone"))
     monkeypatch.setattr(
         photon_cli,
-        "_ensure_adapter_worker_ready",
-        record("adapter-worker-ready"),
+        "_ensure_sidecar_ready",
+        record("sidecar-ready"),
     )
     monkeypatch.setattr(
         photon_cli,
@@ -526,7 +526,7 @@ def test_primary_setup_reconciler_stays_inside_photon_boundary(
         "dashboard-auth",
         "fixed-spectrum-project",
         "operator-phone",
-        "adapter-worker-ready",
+        "sidecar-ready",
         "platform-enabled",
         "gateway-handoff",
     ]
@@ -874,7 +874,7 @@ def test_status_prints_home_channel_state(
     monkeypatch.setattr(photon_cli, "_get_env_value", lambda key: env.get(key, ""))
     monkeypatch.setattr(
         photon_cli,
-        "_adapter_worker_dependency_status",
+        "_sidecar_dependency_status",
         lambda: "✓ installed (spectrum-ts 1.17.1)",
     )
     monkeypatch.setattr(

@@ -1,13 +1,13 @@
-# Photon Adapter Worker
+# Photon Sidecar
 
 Do not run this process directly in normal use. It is a private child process
 started and supervised by `plugins/platforms/photon/adapter.py`; it is not a
 standalone service, CLI, webhook receiver, or local HTTP server.
 
-This worker exists because Hermes is a Python application while Photon Spectrum
+This sidecar exists because Hermes is a Python application while Photon Spectrum
 currently exposes the runtime messaging SDK through Node/TypeScript packages.
 The Photon platform boundary inside Hermes remains the Python adapter. The
-worker is only the small Node runtime bridge that lets that adapter call
+sidecar is only the small Node runtime bridge that lets that adapter call
 `spectrum-ts` and subscribe to Spectrum inbound messages without moving Photon
 gateway logic into JavaScript.
 
@@ -18,21 +18,21 @@ Hermes gateway
   <in-process Python platform adapter API>
 plugins/platforms/photon/adapter.py
   <private stdin/stdout newline-delimited JSON>
-plugins/platforms/photon/adapter_worker/index.mjs
+plugins/platforms/photon/sidecar/index.mjs
   <Photon Spectrum SDK: spectrum-ts + iMessage provider>
 Photon Spectrum
 ```
 
-The gateway does not call this worker directly. The gateway loads the Photon
+The gateway does not call this sidecar directly. The gateway loads the Photon
 Python adapter like any other Hermes messaging platform adapter. The adapter
 implements the Hermes-facing contract:
 
-- starts and stops the private worker
+- starts and stops the private sidecar
 - receives normalized SDK events and creates Hermes `MessageEvent` objects
 - sends outbound messages and returns Hermes `SendResult` objects
 - owns inbound dedupe, health/status, and current-home runtime state
 
-The worker owns only the Node/Spectrum side:
+The sidecar owns only the Node/Spectrum side:
 
 - imports `spectrum-ts` and `spectrum-ts/providers/imessage`
 - creates the Spectrum app with `PHOTON_PROJECT_ID` and
@@ -40,10 +40,10 @@ The worker owns only the Node/Spectrum side:
 - reads inbound messages from `app.messages`
 - normalizes low-level SDK message payloads before sending them to Python
 - resolves Spectrum spaces and calls `space.send(...)` for outbound text
-- emits SDK errors in the local worker protocol shape
+- emits SDK errors in the local sidecar protocol shape
 
 Send-once mode (`node index.mjs --send-once` or
-`PHOTON_WORKER_MODE=send-once`) initializes Spectrum, accepts one `send`
+`PHOTON_SIDECAR_MODE=send-once`) initializes Spectrum, accepts one `send`
 command on stdin, emits one structured response, and exits. It does not iterate
 `app.messages`, so cron/proactive delivery does not open a second inbound
 stream.
@@ -65,10 +65,10 @@ outbound: Hermes reply -> gateway -> PhotonAdapter.send(...) -> SendResult
 inbound:  PhotonAdapter.handle_message(MessageEvent) -> gateway session handling
 ```
 
-### Photon Adapter To Worker
+### Photon Adapter To Sidecar
 
-Communication between `adapter.py` and this worker is newline-delimited JSON
-over the worker process stdin/stdout pipes. This is private local IPC, not HTTP.
+Communication between `adapter.py` and this sidecar is newline-delimited JSON
+over the sidecar process stdin/stdout pipes. This is private local IPC, not HTTP.
 
 `adapter.py` sends commands on stdin:
 
@@ -78,7 +78,7 @@ over the worker process stdin/stdout pipes. This is private local IPC, not HTTP.
 {"requestId":"...","type":"shutdown"}
 ```
 
-The worker emits messages on stdout:
+The sidecar emits messages on stdout:
 
 ```json
 {"type":"ready","pid":12345,"startedAt":"...","protocolVersion":1}
@@ -88,9 +88,9 @@ The worker emits messages on stdout:
 {"type":"stream_error","error":{"code":"...","message":"...","retryable":true}}
 ```
 
-### Worker To Photon Spectrum
+### Sidecar To Photon Spectrum
 
-The worker talks to Photon Spectrum through the official Spectrum SDK packages:
+The sidecar talks to Photon Spectrum through the official Spectrum SDK packages:
 
 - `spectrum-ts`
 - `spectrum-ts/providers/imessage`
@@ -116,12 +116,12 @@ gateway runtime path.
 ## Install
 
 ```bash
-cd plugins/platforms/photon/adapter_worker
+cd plugins/platforms/photon/sidecar
 npm install
 ```
 
-The `hermes photon setup <phone>` command runs `npm install` here when adapter
-worker dependencies are missing.
+The `hermes photon setup <phone>` command runs `npm install` here when sidecar
+dependencies are missing.
 
 ## Runtime
 
@@ -130,8 +130,8 @@ The normal runtime owner is the Hermes gateway:
 ```text
 hermes gateway
   -> loads PhotonAdapter
-  -> PhotonAdapter launches this worker
-  -> worker connects to Spectrum SDK
+  -> PhotonAdapter launches this sidecar
+  -> sidecar connects to Spectrum SDK
 ```
 
 For debugging Photon runtime behavior, inspect the gateway log:

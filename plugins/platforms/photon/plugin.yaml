@@ -6,11 +6,11 @@ description: >
   Photon Spectrum gateway adapter for Hermes Agent.
   Connects Hermes to iMessage through Photon's managed Spectrum platform.
   The Python platform adapter owns Hermes MessageEvent and SendResult mapping
-  and starts a private Node adapter worker only to run the `spectrum-ts` SDK.
+  and starts a private Node sidecar only to run the `spectrum-ts` SDK.
 
   The plugin ships with a `hermes photon` CLI for login, fixed
   `hermes-agent` project resolution, user reconciliation, and local adapter
-  worker setup.
+  sidecar setup.
 author: NousResearch
 requires_env:
   - name: PHOTON_PROJECT_ID

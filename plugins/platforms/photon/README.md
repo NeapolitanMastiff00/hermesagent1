@@ -26,7 +26,7 @@ Setup reconciles:
 4. The first phone that can message this Hermes agent.
 5. A default home channel for that operator DM, when unset.
 6. Hermes authorization for that phone unless access is open.
-7. Private adapter-worker dependencies.
+7. Private sidecar dependencies.
 8. `platforms.photon.enabled=true` in `config.yaml`.
 
 The seeded home channel is `PHOTON_HOME_CHANNEL=any;-;+E164` and
@@ -51,7 +51,7 @@ deliver=photon
 ```
 
 When no live gateway adapter is available in the current process, Hermes uses a
-private send-once worker to deliver to `PHOTON_HOME_CHANNEL`. This send path
+private send-once sidecar to deliver to `PHOTON_HOME_CHANNEL`. This send path
 does not subscribe to the inbound Spectrum stream.
 
 Use explicit phone management to add, list, or remove authorized phones:
@@ -68,7 +68,7 @@ hermes photon phones remove '+<country-code><number>'
 flowchart LR
     subgraph inbound["Inbound"]
         direction TB
-        A["Photon Spectrum SDK stream"] --> B["Private Node SDK worker"]
+        A["Photon Spectrum SDK stream"] --> B["Private Node SDK sidecar"]
         B --> C["adapter.py"]
         C --> D["Hermes gateway MessageEvent"]
     end
@@ -76,7 +76,7 @@ flowchart LR
     subgraph outbound["Outbound"]
         direction TB
         E["Hermes gateway reply"] --> F["adapter.py"]
-        F --> G["Private Node SDK worker"]
+        F --> G["Private Node SDK sidecar"]
         G --> H["Photon Spectrum SDK send"]
     end
 
@@ -87,8 +87,8 @@ flowchart LR
 event normalization, `MessageEvent` creation, outbound payload construction,
 `SendResult` mapping, adapter health, and current-home runtime state.
 
-The Spectrum SDK currently runs in Node, so `adapter.py` starts a private worker
-process over stdio. The worker is an implementation detail; it does not expose
+The Spectrum SDK currently runs in Node, so `adapter.py` starts a private sidecar
+process over stdio. The sidecar is an implementation detail; it does not expose
 HTTP endpoints.
 
 The adapter writes runtime state to:
@@ -172,7 +172,7 @@ The raw log file for the default Hermes home is:
 /Users/raysmacbookair/.hermes/logs/gateway.log
 ```
 
-Search this file for `photon`, `photon-adapter`, `Spectrum`, `SDK_WORKER`, or
+Search this file for `photon`, `photon-adapter`, `Spectrum`, `SDK_SIDECAR`, or
 the relevant project ID when tracing a Photon issue.
 
 ## Reset Notes

@@ -11,7 +11,7 @@ contract directly:
 - adapter health/status and current-home runtime state
 
 The Spectrum SDK is TypeScript-only today, so the adapter starts a private Node
-worker over stdio. That worker is an implementation detail of ``adapter.py``
+sidecar over stdio. That sidecar is an implementation detail of ``adapter.py``
 and does not expose a separate runtime surface.
 """
 from __future__ import annotations
@@ -55,15 +55,15 @@ _MAX_MESSAGE_LENGTH = 8000
 _DEDUP_MAX_SIZE = 4000
 _DEDUP_WINDOW_SECONDS = 48 * 3600
 
-# The private Node worker contains the Spectrum SDK dependency tree.
-_ADAPTER_WORKER_DIR = Path(__file__).parent / "adapter_worker"
+# The private Node sidecar contains the Spectrum SDK dependency tree.
+_SIDECAR_DIR = Path(__file__).parent / "sidecar"
 
-_WORKER_READY_TIMEOUT_SECONDS = 20.0
-_WORKER_REQUEST_TIMEOUT_SECONDS = 30.0
-_WORKER_SHUTDOWN_TIMEOUT_SECONDS = 3.0
+_SIDECAR_READY_TIMEOUT_SECONDS = 20.0
+_SIDECAR_REQUEST_TIMEOUT_SECONDS = 30.0
+_SIDECAR_SHUTDOWN_TIMEOUT_SECONDS = 3.0
 
 
-_ADAPTER_WORKER_ENTRYPOINT = _ADAPTER_WORKER_DIR / "index.mjs"
+_SIDECAR_ENTRYPOINT = _SIDECAR_DIR / "index.mjs"
 
 
 # ---------------------------------------------------------------------------
@@ -86,10 +86,10 @@ def read_adapter_runtime_state() -> Dict[str, Any]:
 
 
 def check_requirements() -> bool:
-    """Return True when the private Spectrum SDK worker can be started."""
+    """Return True when the private Spectrum SDK sidecar can be started."""
     if not shutil.which(os.getenv("PHOTON_NODE_BIN") or "node"):
         return False
-    if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
+    if not (_SIDECAR_DIR / "node_modules").exists():
         # spectrum-ts not installed yet. `hermes photon setup` installs it.
         return False
     return True
@@ -212,7 +212,7 @@ class PermanentAdapterError(PhotonAdapterError):
 
 
 class PhotonAdapter(BasePlatformAdapter):
-    """Photon adapter backed by a private Spectrum SDK worker."""
+    """Photon adapter backed by a private Spectrum SDK sidecar."""
 
     MAX_MESSAGE_LENGTH = _MAX_MESSAGE_LENGTH
 
@@ -245,11 +245,11 @@ class PhotonAdapter(BasePlatformAdapter):
         )
         self._node_bin = os.getenv("PHOTON_NODE_BIN") or shutil.which("node") or "node"
 
-        self._worker_proc: Optional[asyncio.subprocess.Process] = None
-        self._worker_stdout_task: Optional[asyncio.Task] = None
-        self._worker_stderr_task: Optional[asyncio.Task] = None
-        self._worker_wait_task: Optional[asyncio.Task] = None
-        self._worker_ready: Optional[asyncio.Future] = None
+        self._sidecar_proc: Optional[asyncio.subprocess.Process] = None
+        self._sidecar_stdout_task: Optional[asyncio.Task] = None
+        self._sidecar_stderr_task: Optional[asyncio.Task] = None
+        self._sidecar_wait_task: Optional[asyncio.Task] = None
+        self._sidecar_ready: Optional[asyncio.Future] = None
         self._pending_requests: Dict[str, asyncio.Future] = {}
         self._seen_messages: Dict[str, float] = {}
         self._stopping = False
@@ -277,7 +277,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if not shutil.which(self._node_bin):
             self._set_fatal_error(
                 "MISSING_NODE",
-                "Node.js is required for the Photon Spectrum SDK worker",
+                "Node.js is required for the Photon Spectrum SDK sidecar",
                 retryable=False,
             )
             self._adapter_state = "fatal"
@@ -299,13 +299,13 @@ class PhotonAdapter(BasePlatformAdapter):
             self._write_adapter_runtime_state()
             return False
         try:
-            await self._start_sdk_worker()
+            await self._start_sdk_sidecar()
         except Exception as e:
-            await self._stop_sdk_worker()
+            await self._stop_sdk_sidecar()
             self._release_platform_lock()
             retryable = not isinstance(e, PermanentAdapterError)
             self._set_fatal_error(
-                getattr(e, "code", "SDK_WORKER_FAILED"),
+                getattr(e, "code", "SDK_SIDECAR_FAILED"),
                 f"failed to start Photon Spectrum adapter: {e}",
                 retryable=retryable,
             )
@@ -317,28 +317,28 @@ class PhotonAdapter(BasePlatformAdapter):
         self._mark_connected()
         self._write_adapter_runtime_state()
         logger.info(
-            "[photon] connected via private Spectrum SDK worker pid=%s project=%s",
-            self._worker_proc.pid if self._worker_proc else "-",
+            "[photon] connected via private Spectrum SDK sidecar pid=%s project=%s",
+            self._sidecar_proc.pid if self._sidecar_proc else "-",
             self._project_id,
         )
         return True
 
     async def disconnect(self) -> None:
         self._stopping = True
-        await self._stop_sdk_worker()
+        await self._stop_sdk_sidecar()
         self._release_platform_lock()
         self._adapter_state = "disconnected"
         self._sdk_connected = False
         self._mark_disconnected()
         self._write_adapter_runtime_state()
 
-    # -- Private Spectrum SDK worker --------------------------------------
+    # -- Private Spectrum SDK sidecar --------------------------------------
 
-    async def _start_sdk_worker(self) -> None:
-        if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
+    async def _start_sdk_sidecar(self) -> None:
+        if not (_SIDECAR_DIR / "node_modules").exists():
             raise PermanentAdapterError(
                 "MISSING_SPECTRUM_SDK",
-                f"Photon adapter worker deps are not installed. Run: cd {_ADAPTER_WORKER_DIR} && npm install",
+                f"Photon sidecar deps are not installed. Run: cd {_SIDECAR_DIR} && npm install",
             )
 
         self._stopping = False
@@ -348,32 +348,32 @@ class PhotonAdapter(BasePlatformAdapter):
         )
         proc = await asyncio.create_subprocess_exec(
             self._node_bin,
-            str(_ADAPTER_WORKER_ENTRYPOINT),
-            cwd=str(_ADAPTER_WORKER_DIR),
+            str(_SIDECAR_ENTRYPOINT),
+            cwd=str(_SIDECAR_DIR),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
             start_new_session=(sys.platform != "win32"),
         )
-        self._worker_proc = proc
-        self._worker_ready = asyncio.get_running_loop().create_future()
-        self._worker_stdout_task = asyncio.create_task(self._read_worker_stdout(proc))
-        self._worker_stderr_task = asyncio.create_task(self._read_worker_stderr(proc))
-        self._worker_wait_task = asyncio.create_task(self._watch_worker_exit(proc))
+        self._sidecar_proc = proc
+        self._sidecar_ready = asyncio.get_running_loop().create_future()
+        self._sidecar_stdout_task = asyncio.create_task(self._read_sidecar_stdout(proc))
+        self._sidecar_stderr_task = asyncio.create_task(self._read_sidecar_stderr(proc))
+        self._sidecar_wait_task = asyncio.create_task(self._watch_sidecar_exit(proc))
 
         try:
             await asyncio.wait_for(
-                self._worker_ready,
-                timeout=_WORKER_READY_TIMEOUT_SECONDS,
+                self._sidecar_ready,
+                timeout=_SIDECAR_READY_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError as e:
             raise RetryableAdapterError(
-                "SDK_WORKER_TIMEOUT",
-                "Spectrum SDK worker did not become ready in time",
+                "SDK_SIDECAR_TIMEOUT",
+                "Spectrum SDK sidecar did not become ready in time",
             ) from e
 
-    async def _read_worker_stdout(self, proc: asyncio.subprocess.Process) -> None:
+    async def _read_sidecar_stdout(self, proc: asyncio.subprocess.Process) -> None:
         if proc.stdout is None:
             return
         try:
@@ -387,15 +387,15 @@ class PhotonAdapter(BasePlatformAdapter):
                 try:
                     payload = json.loads(line)
                 except json.JSONDecodeError:
-                    logger.warning("[photon-adapter] non-json worker output: %s", line)
+                    logger.warning("[photon-adapter] non-json sidecar output: %s", line)
                     continue
-                await self._handle_worker_message(payload)
+                await self._handle_sidecar_message(payload)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # pragma: no cover - defensive supervision
             logger.warning("[photon-adapter] stdout reader failed: %s", e)
 
-    async def _read_worker_stderr(self, proc: asyncio.subprocess.Process) -> None:
+    async def _read_sidecar_stderr(self, proc: asyncio.subprocess.Process) -> None:
         if proc.stderr is None:
             return
         try:
@@ -412,51 +412,51 @@ class PhotonAdapter(BasePlatformAdapter):
         except Exception as e:  # pragma: no cover - defensive supervision
             logger.debug("[photon-adapter] stderr reader failed: %s", e)
 
-    async def _watch_worker_exit(self, proc: asyncio.subprocess.Process) -> None:
+    async def _watch_sidecar_exit(self, proc: asyncio.subprocess.Process) -> None:
         try:
             code = await proc.wait()
         except asyncio.CancelledError:
             raise
         except Exception as e:  # pragma: no cover - defensive supervision
-            logger.warning("[photon-adapter] worker wait failed: %s", e)
+            logger.warning("[photon-adapter] sidecar wait failed: %s", e)
             return
 
-        if proc is not self._worker_proc:
+        if proc is not self._sidecar_proc:
             return
-        self._worker_proc = None
+        self._sidecar_proc = None
         self._sdk_connected = False
         self._adapter_state = "disconnected" if self._stopping else "failed"
         self._mark_disconnected()
         self._fail_pending_requests(
             RetryableAdapterError(
-                "SDK_WORKER_EXITED",
-                f"Spectrum SDK worker exited with code {code}",
+                "SDK_SIDECAR_EXITED",
+                f"Spectrum SDK sidecar exited with code {code}",
             )
         )
-        if self._worker_ready is not None and not self._worker_ready.done():
-            self._worker_ready.set_exception(
+        if self._sidecar_ready is not None and not self._sidecar_ready.done():
+            self._sidecar_ready.set_exception(
                 RetryableAdapterError(
-                    "SDK_WORKER_EXITED",
-                    f"Spectrum SDK worker exited with code {code}",
+                    "SDK_SIDECAR_EXITED",
+                    f"Spectrum SDK sidecar exited with code {code}",
                 )
             )
         self._last_error = {
-            "code": "SDK_WORKER_EXITED",
-            "message": f"Spectrum SDK worker exited with code {code}",
+            "code": "SDK_SIDECAR_EXITED",
+            "message": f"Spectrum SDK sidecar exited with code {code}",
             "retryable": True,
             "at": _utc_now_iso(),
         }
         self._write_adapter_runtime_state()
 
-    async def _handle_worker_message(self, payload: Dict[str, Any]) -> None:
+    async def _handle_sidecar_message(self, payload: Dict[str, Any]) -> None:
         message_type = payload.get("type")
         if message_type == "ready":
             self._sdk_connected = True
             self._adapter_state = "connected"
             self._started_at = str(payload.get("startedAt") or _utc_now_iso())
             self._last_error = None
-            if self._worker_ready is not None and not self._worker_ready.done():
-                self._worker_ready.set_result(True)
+            if self._sidecar_ready is not None and not self._sidecar_ready.done():
+                self._sidecar_ready.set_result(True)
             self._write_adapter_runtime_state()
             return
 
@@ -465,7 +465,7 @@ class PhotonAdapter(BasePlatformAdapter):
             return
 
         if message_type == "response":
-            self._resolve_worker_response(payload)
+            self._resolve_sidecar_response(payload)
             return
 
         if message_type == "log":
@@ -487,8 +487,8 @@ class PhotonAdapter(BasePlatformAdapter):
                 self._sdk_connected = False
                 self._set_fatal_error(error.code, str(error), retryable=error.retryable)
                 self._fail_pending_requests(error)
-                if self._worker_ready is not None and not self._worker_ready.done():
-                    self._worker_ready.set_exception(error)
+                if self._sidecar_ready is not None and not self._sidecar_ready.done():
+                    self._sidecar_ready.set_exception(error)
             elif message_type == "stream_error":
                 self._adapter_state = "failed"
                 self._sdk_connected = False
@@ -497,9 +497,9 @@ class PhotonAdapter(BasePlatformAdapter):
             self._write_adapter_runtime_state()
             return
 
-        logger.debug("[photon-adapter] ignoring unknown worker payload: %s", payload)
+        logger.debug("[photon-adapter] ignoring unknown sidecar payload: %s", payload)
 
-    def _resolve_worker_response(self, payload: Dict[str, Any]) -> None:
+    def _resolve_sidecar_response(self, payload: Dict[str, Any]) -> None:
         request_id = str(payload.get("requestId") or "")
         future = self._pending_requests.pop(request_id, None)
         if future is None or future.done():
@@ -508,15 +508,15 @@ class PhotonAdapter(BasePlatformAdapter):
             data = payload.get("data")
             if not isinstance(data, dict):
                 future.set_exception(
-                    BadAdapterResponseError("worker response data was not an object")
+                    BadAdapterResponseError("sidecar response data was not an object")
                 )
                 return
             future.set_result(data)
             return
         future.set_exception(_adapter_error_from_payload(payload.get("error") or {}))
 
-    async def _stop_sdk_worker(self) -> None:
-        proc = self._worker_proc
+    async def _stop_sdk_sidecar(self) -> None:
+        proc = self._sidecar_proc
         if proc is None:
             self._fail_pending_requests(AdapterUnavailableError())
             return
@@ -527,38 +527,38 @@ class PhotonAdapter(BasePlatformAdapter):
                     await self._sdk_request(
                         "shutdown",
                         {},
-                        timeout=_WORKER_SHUTDOWN_TIMEOUT_SECONDS,
+                        timeout=_SIDECAR_SHUTDOWN_TIMEOUT_SECONDS,
                     )
                 except Exception:
                     pass
                 try:
                     await asyncio.wait_for(
                         proc.wait(),
-                        timeout=_WORKER_SHUTDOWN_TIMEOUT_SECONDS,
+                        timeout=_SIDECAR_SHUTDOWN_TIMEOUT_SECONDS,
                     )
                 except asyncio.TimeoutError:
-                    self._terminate_worker(proc)
+                    self._terminate_sidecar(proc)
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=2.0)
                     except asyncio.TimeoutError:
                         proc.kill()
                         await proc.wait()
         finally:
-            self._worker_proc = None
+            self._sidecar_proc = None
             for task in (
-                self._worker_stdout_task,
-                self._worker_stderr_task,
-                self._worker_wait_task,
+                self._sidecar_stdout_task,
+                self._sidecar_stderr_task,
+                self._sidecar_wait_task,
             ):
                 if task is not None:
                     task.cancel()
-            self._worker_stdout_task = None
-            self._worker_stderr_task = None
-            self._worker_wait_task = None
+            self._sidecar_stdout_task = None
+            self._sidecar_stderr_task = None
+            self._sidecar_wait_task = None
             self._sdk_connected = False
             self._fail_pending_requests(AdapterUnavailableError("Photon adapter stopped"))
 
-    def _terminate_worker(self, proc: asyncio.subprocess.Process) -> None:
+    def _terminate_sidecar(self, proc: asyncio.subprocess.Process) -> None:
         if sys.platform != "win32":
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
@@ -578,9 +578,9 @@ class PhotonAdapter(BasePlatformAdapter):
         command_type: str,
         payload: Dict[str, Any],
         *,
-        timeout: float = _WORKER_REQUEST_TIMEOUT_SECONDS,
+        timeout: float = _SIDECAR_REQUEST_TIMEOUT_SECONDS,
     ) -> Dict[str, Any]:
-        proc = self._worker_proc
+        proc = self._sidecar_proc
         if proc is None or proc.returncode is not None or proc.stdin is None:
             raise AdapterUnavailableError()
         request_id = uuid.uuid4().hex
@@ -764,7 +764,7 @@ class PhotonAdapter(BasePlatformAdapter):
     # -- Runtime status ----------------------------------------------------
 
     def adapter_status(self) -> Dict[str, Any]:
-        proc = self._worker_proc
+        proc = self._sidecar_proc
         running = bool(proc is not None and proc.returncode is None)
         return {
             "schema_version": 1,
@@ -790,7 +790,7 @@ class PhotonAdapter(BasePlatformAdapter):
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(path.suffix + ".tmp")
             state = {
-                "pid": self._worker_proc.pid if self._worker_proc is not None else None,
+                "pid": self._sidecar_proc.pid if self._sidecar_proc is not None else None,
                 "project_id": self._project_id,
                 "operator_phone": self._operator_phone,
                 "start_time": self._started_at,
@@ -952,11 +952,11 @@ async def _standalone_send(
     node_bin = os.getenv("PHOTON_NODE_BIN") or shutil.which("node") or "node"
     if not shutil.which(node_bin):
         return {"error": "Photon standalone send: Node.js is required"}
-    if not (_ADAPTER_WORKER_DIR / "node_modules").exists():
+    if not (_SIDECAR_DIR / "node_modules").exists():
         return {
             "error": (
-                "Photon standalone send: adapter worker deps are not installed. "
-                f"Run: cd {_ADAPTER_WORKER_DIR} && npm install"
+                "Photon standalone send: sidecar deps are not installed. "
+                f"Run: cd {_SIDECAR_DIR} && npm install"
             )
         }
 
@@ -970,7 +970,7 @@ async def _standalone_send(
         text = text[:_MAX_MESSAGE_LENGTH]
 
     try:
-        data = await _send_once_via_worker(
+        data = await _send_once_via_sidecar(
             node_bin=node_bin,
             project_id=project_id,
             project_secret=project_secret,
@@ -989,7 +989,7 @@ async def _standalone_send(
     }
 
 
-async def _send_once_via_worker(
+async def _send_once_via_sidecar(
     *,
     node_bin: str,
     project_id: str,
@@ -1001,9 +1001,9 @@ async def _send_once_via_worker(
     request_id = uuid.uuid4().hex
     proc = await asyncio.create_subprocess_exec(
         node_bin,
-        str(_ADAPTER_WORKER_ENTRYPOINT),
+        str(_SIDECAR_ENTRYPOINT),
         "--send-once",
-        cwd=str(_ADAPTER_WORKER_DIR),
+        cwd=str(_SIDECAR_DIR),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -1014,7 +1014,7 @@ async def _send_once_via_worker(
     try:
         await _wait_for_send_once_ready(proc)
         if proc.stdin is None:
-            raise AdapterUnavailableError("Photon send-once worker stdin unavailable")
+            raise AdapterUnavailableError("Photon send-once sidecar stdin unavailable")
         body = {"requestId": request_id, "type": "send", "spaceId": chat_id, "text": text}
         proc.stdin.write((json.dumps(body) + "\n").encode("utf-8"))
         await proc.stdin.drain()
@@ -1024,9 +1024,9 @@ async def _send_once_via_worker(
         if proc.stdin is not None and not proc.stdin.is_closing():
             proc.stdin.close()
         try:
-            await asyncio.wait_for(proc.wait(), timeout=_WORKER_SHUTDOWN_TIMEOUT_SECONDS)
+            await asyncio.wait_for(proc.wait(), timeout=_SIDECAR_SHUTDOWN_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
-            _terminate_send_once_worker(proc)
+            _terminate_send_once_sidecar(proc)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
             except asyncio.TimeoutError:
@@ -1040,7 +1040,7 @@ async def _wait_for_send_once_ready(proc: asyncio.subprocess.Process) -> None:
     while True:
         payload = await _read_send_once_payload(
             proc,
-            timeout=_WORKER_READY_TIMEOUT_SECONDS,
+            timeout=_SIDECAR_READY_TIMEOUT_SECONDS,
         )
         message_type = payload.get("type")
         if message_type == "ready":
@@ -1058,14 +1058,14 @@ async def _wait_for_send_once_response(
     while True:
         payload = await _read_send_once_payload(
             proc,
-            timeout=_WORKER_REQUEST_TIMEOUT_SECONDS,
+            timeout=_SIDECAR_REQUEST_TIMEOUT_SECONDS,
         )
         message_type = payload.get("type")
         if message_type == "response" and str(payload.get("requestId") or "") == request_id:
             if payload.get("ok"):
                 data = payload.get("data")
                 if not isinstance(data, dict):
-                    raise BadAdapterResponseError("worker response data was not an object")
+                    raise BadAdapterResponseError("sidecar response data was not an object")
                 return data
             raise _adapter_error_from_payload(payload.get("error") or {})
         if message_type == "fatal":
@@ -1078,13 +1078,13 @@ async def _read_send_once_payload(
     timeout: float,
 ) -> Dict[str, Any]:
     if proc.stdout is None:
-        raise AdapterUnavailableError("Photon send-once worker stdout unavailable")
+        raise AdapterUnavailableError("Photon send-once sidecar stdout unavailable")
     try:
         raw = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
     except asyncio.TimeoutError as e:
         raise RetryableAdapterError(
             "SDK_REQUEST_TIMEOUT",
-            "Photon send-once worker timed out",
+            "Photon send-once sidecar timed out",
         ) from e
     if not raw:
         code = proc.returncode
@@ -1094,8 +1094,8 @@ async def _read_send_once_payload(
             except asyncio.TimeoutError:
                 code = None
         raise RetryableAdapterError(
-            "SDK_WORKER_EXITED",
-            f"Photon send-once worker exited before responding"
+            "SDK_SIDECAR_EXITED",
+            f"Photon send-once sidecar exited before responding"
             + (f" with code {code}" if code is not None else ""),
         )
     line = raw.decode("utf-8", "replace").strip()
@@ -1104,9 +1104,9 @@ async def _read_send_once_payload(
     try:
         payload = json.loads(line)
     except json.JSONDecodeError as e:
-        raise BadAdapterResponseError(f"worker emitted non-json output: {line}") from e
+        raise BadAdapterResponseError(f"sidecar emitted non-json output: {line}") from e
     if not isinstance(payload, dict):
-        raise BadAdapterResponseError("worker emitted non-object JSON")
+        raise BadAdapterResponseError("sidecar emitted non-object JSON")
     return payload
 
 
@@ -1125,7 +1125,7 @@ async def _drain_send_once_stderr(proc: asyncio.subprocess.Process) -> None:
         logger.debug("[photon-send-once] stderr drain failed", exc_info=True)
 
 
-def _terminate_send_once_worker(proc: asyncio.subprocess.Process) -> None:
+def _terminate_send_once_sidecar(proc: asyncio.subprocess.Process) -> None:
     if sys.platform != "win32":
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
@@ -1154,7 +1154,7 @@ def register(ctx) -> None:
             "Run `hermes photon login`, then `hermes photon setup "
             "'+<country-code><number>'` to create/adopt the fixed "
             "hermes-agent Spectrum project, link your phone number, and "
-            "install the local adapter worker."
+            "install the local sidecar."
         ),
         setup_fn=_cli.interactive_setup,
         env_enablement_fn=_env_enablement,
