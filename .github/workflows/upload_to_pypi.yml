@@ -80,6 +80,75 @@ jobs:
       - name: Build wheel and sdist
         run: uv build --sdist --wheel
 
+      - name: Verify wheel contents
+        run: |
+          python -c "
+          import ast, zipfile, sys, glob, pathlib
+
+          # 1. Verify setuptools package discovery matches pyproject.toml config.
+          #    This catches misconfigured packages.find.include (the root cause
+          #    of #34346 / #36743 where hermes_cli.dashboard_auth was dropped).
+          from setuptools import find_packages
+
+          INCLUDE_PATTERNS = [
+              'agent', 'agent.*',
+              'tools', 'tools.*',
+              'hermes_cli', 'hermes_cli.*',
+              'gateway', 'gateway.*',
+              'tui_gateway', 'tui_gateway.*',
+              'cron',
+              'acp_adapter',
+              'plugins', 'plugins.*',
+              'providers', 'providers.*',
+          ]
+
+          discovered = set(find_packages(include=INCLUDE_PATTERNS))
+
+          # Critical subpackages that have historically been missed by
+          # packaging regressions (#34346, #36743).  Every one of these
+          # MUST appear in the discovered set.
+          GUARD_PACKAGES = [
+              'hermes_cli.dashboard_auth',
+              'hermes_cli.proxy',
+              'hermes_cli.proxy.adapters',
+          ]
+
+          missing_from_discovery = [p for p in GUARD_PACKAGES if p not in discovered]
+          if missing_from_discovery:
+              print('ERROR: setuptools.find_packages did not discover required packages:')
+              for p in missing_from_discovery:
+                  print(f'  - {p}')
+              print('Check [tool.setuptools.packages.find] in pyproject.toml.')
+              sys.exit(1)
+
+          print(f'Package discovery OK ({len(discovered)} packages found).')
+
+          # 2. Verify the built wheel actually contains those packages.
+          #    find_packages can succeed while the build process drops modules
+          #    (e.g. stale checkout, missing __init__.py, build-frontend ordering).
+          whl_files = glob.glob('dist/*.whl')
+          if not whl_files:
+              print('ERROR: No .whl found in dist/')
+              sys.exit(1)
+
+          with zipfile.ZipFile(whl_files[0]) as z:
+              wheel_names = set(z.namelist())
+
+          missing_from_wheel = []
+          for pkg in GUARD_PACKAGES:
+              init_path = pkg.replace('.', '/') + '/__init__.py'
+              if init_path not in wheel_names:
+                  missing_from_wheel.append(init_path)
+
+          if missing_from_wheel:
+              print('ERROR: Built wheel is missing required modules:')
+              for m in missing_from_wheel:
+                  print(f'  - {m}')
+              sys.exit(1)
+
+          print(f'Wheel verification OK ({whl_files[0]}).')
+          "
+
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
